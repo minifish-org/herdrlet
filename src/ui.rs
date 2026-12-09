@@ -113,9 +113,7 @@ struct WindowState {
 
 impl WindowState {
     fn attach(self, address: String) {
-        if self.selected.get_untracked().as_ref() == Some(&address)
-            && self.viewer.with(|viewer| viewer.is_some())
-        {
+        if self.selected.get_untracked().as_ref() == Some(&address) {
             self.focus_terminal();
             return;
         }
@@ -137,9 +135,8 @@ impl WindowState {
             self.notice.set("Terminal view is still opening".into());
             return;
         };
-        self.detach("");
+        self.detach("Opening terminal…");
         self.selected.set(Some(address.clone()));
-        self.notice.set("Opening terminal…".into());
         // The widget debounces layout resizes. Hold the attach grid until
         // the first paint is decoded at the requested geometry.
         self.screen_grid.set(Some(grid));
@@ -298,9 +295,7 @@ impl WindowState {
                 cx.emit(FeedEvent::Feeding(false));
             }
             if consumed > 0 {
-                if self.screen_grid.get_untracked().is_some() {
-                    self.screen_grid.set(None);
-                }
+                self.screen_grid.set(None);
                 viewer
                     .attachment
                     .commands
@@ -332,6 +327,12 @@ impl WindowState {
         {
             api.focus();
         }
+    }
+
+    fn measured_viewport(self) -> Grid {
+        self.viewport
+            .get()
+            .expect("viewport measured before attaching")
     }
 }
 
@@ -376,7 +377,6 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
     let picker_anchor = element_ref();
     set_interval(UPDATE_PERIOD, move || state.update(cx));
 
-    let new_terminal = move || state.launch();
     let open_terminals = move || open_terminal_menu(state, picker_anchor, menu_open);
     let press_sidebar_button = move || {
         if sidebar_fits.get_untracked() {
@@ -391,7 +391,7 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         over_focused: true,
         ..Default::default()
     };
-    on_key_with("mod+n", shortcuts, move |_| new_terminal());
+    on_key_with("mod+n", shortcuts, move |_| state.launch());
     on_key_with("mod+k", shortcuts, move |_| open_terminals());
     effect(move || {
         if menu_open.get() {
@@ -439,26 +439,18 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         .child(when(sidebar_open, move || {
             terminal_sidebar(
                 state,
-                new_terminal,
                 sidebar_width,
                 max_sidebar_width,
                 preferred_sidebar_width,
             )
         }))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_col()
-                .pt(title_bar_height)
-                .child(terminal_panel(
-                    state,
-                    props.feeding,
-                    menu_open,
-                    sidebar_open,
-                    destination,
-                )),
-        )
+        .child(terminal_panel(
+            state,
+            props.feeding,
+            menu_open,
+            sidebar_open,
+            destination,
+        ))
         .child(window_header(
             sidebar_open,
             sidebar_fits,
@@ -544,7 +536,6 @@ struct SidebarTerminal {
 
 fn terminal_sidebar(
     state: WindowState,
-    new_terminal: impl Fn() + 'static,
     width: Memo<f32>,
     max_width: Memo<f32>,
     preferred_width: Signal<f32>,
@@ -601,7 +592,7 @@ fn terminal_sidebar(
                         .disabled(move || {
                             state.launching.get() || !state.listing.with(|list| list.connected)
                         })
-                        .on_press(new_terminal)
+                        .on_press(move || state.launch())
                         .w(px(SIDEBAR_BUTTON_WIDTH))
                         .h(px(26.0))
                         .items_center()
@@ -650,17 +641,19 @@ fn terminal_sidebar(
                     )),
             ),
         )
-        .child(dynamic(move || {
-            state
-                .listing
-                .with(|list| !list.connected && list.notice.is_some())
-                .then(|| {
-                    view()
-                        .px(px(8.0))
-                        .pb(px(8.0))
-                        .child(button("Reconnect", move || state.reconnect()))
-                })
-        }))
+        .child(when(
+            move || {
+                state
+                    .listing
+                    .with(|list| !list.connected && list.notice.is_some())
+            },
+            move || {
+                view()
+                    .px(px(8.0))
+                    .pb(px(8.0))
+                    .child(reconnect_button(state))
+            },
+        ))
         .child(
             resize_handle()
                 .edge(HandleEdge::Trailing)
@@ -749,7 +742,7 @@ fn terminal_panel(
         .flex_1()
         .min_w(px(0.0))
         .flex_col()
-        .pt(px(10.0))
+        .pt(move || title_bar_height() + px(10.0))
         .px(px(10.0))
         .child(
             view()
@@ -776,16 +769,21 @@ fn terminal_panel(
                         scroll().horizontal().h_full().min_w(px(0.0)).child(
                             scroll()
                                 .w(move || pane_size(state, true))
-                                .h(move || visible_height(state))
+                                .h(move || {
+                                    px(LINE_HEIGHT
+                                        * (f32::from(state.measured_viewport().rows) + 0.1))
+                                })
                                 .child(dynamic(move || terminal_view(state, feeding, menu_open))),
                         )
                     },
                 ))
-                .child(dynamic(move || {
-                    if state.listing.with(|list| list.connected)
-                        && state.selected.get().is_none()
-                        && !state.launching.get()
-                    {
+                .child(when(
+                    move || {
+                        state.listing.with(|list| list.connected)
+                            && state.selected.get().is_none()
+                            && !state.launching.get()
+                    },
+                    move || {
                         view()
                             .absolute()
                             .inset_0()
@@ -810,10 +808,8 @@ fn terminal_panel(
                                 .text_size(px(14.0))
                                 .text_color(color(188, 198, 211)),
                             )
-                    } else {
-                        view()
-                    }
-                })),
+                    },
+                )),
         )
         .child(
             view().min_h(px(23.0)).flex_row().items_center().child(
@@ -917,9 +913,7 @@ fn terminal_view(
         .font_size(px(FONT_SIZE))
         .line_height(px(LINE_HEIGHT))
         .padding(px(0.0))
-        .ligatures(false)
         .auto_detect_links(false)
-        .clipboard_read(false)
         .clipboard_write(false)
         .w(move || pane_size(state, true))
         .h(move || pane_size(state, false))
@@ -960,15 +954,9 @@ fn terminal_view(
 }
 
 fn pane_size(state: WindowState, horizontal: bool) -> Points {
-    let grid = state
-        .screen_grid
-        .get()
-        .or_else(|| state.viewport.get())
-        .unwrap_or(Grid { cols: 80, rows: 24 });
-    let extra = if state.screen_grid.get().is_some() {
-        0.5
-    } else {
-        0.1
+    let (grid, extra) = match state.screen_grid.get() {
+        Some(grid) => (grid, 0.5),
+        None => (state.measured_viewport(), 0.1),
     };
     if horizontal {
         px(state.cell_width * (f32::from(grid.cols) + extra))
@@ -977,22 +965,17 @@ fn pane_size(state: WindowState, horizontal: bool) -> Points {
     }
 }
 
-fn visible_height(state: WindowState) -> Points {
-    let rows = state.viewport.get().map_or(24, |grid| grid.rows);
-    px(LINE_HEIGHT * (f32::from(rows) + 0.1))
-}
-
-fn button(label: impl IntoReactive<SharedString>, press: impl Fn() + 'static) -> View {
+fn reconnect_button(state: WindowState) -> View {
     view()
         .role(AccessibilityRole::Button)
         .focusable(true)
-        .on_press(press)
+        .on_press(move || state.reconnect())
         .bg(color(37, 43, 54))
         .rounded(px(5.0))
         .px(px(9.0))
         .py(px(5.0))
         .child(
-            text(label)
+            text("Reconnect")
                 .text_size(px(13.0))
                 .text_color(color(231, 237, 245)),
         )

@@ -19,10 +19,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const INITIAL_CREDIT: usize = 256 * 1024;
 const MAX_EVENT_LINE: usize = 4 * 1024 * 1024;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize)]
 pub struct Terminal {
     pub address: String,
-    pub name: Option<String>,
+    name: Option<String>,
     #[serde(default)]
     argv: Vec<String>,
     #[serde(default)]
@@ -92,20 +92,20 @@ fn is_shell(program: &str) -> bool {
     )
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 struct Foreground {
     name: String,
     cwd: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize)]
 pub struct Status {
     pub state: String,
     #[serde(default)]
     app: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Listing {
     pub terminals: BTreeMap<String, Terminal>,
     pub connected: bool,
@@ -328,7 +328,8 @@ async fn catalog_loop(endpoint: &Endpoint, status: &watch::Sender<Listing>) -> R
             return Err("Herdr delivered events on the wrong channel".into());
         }
         lines.apply(&mut listing, &early.bytes)?;
-        credit(&mut connection, start.channel, early.bytes.len()).await?;
+        let bytes = early.bytes.len() as u32;
+        credit(&mut connection.writer, start.channel, bytes).await?;
     }
     status.send_replace(listing.clone());
 
@@ -352,7 +353,8 @@ async fn catalog_loop(endpoint: &Endpoint, status: &watch::Sender<Listing>) -> R
                         status.send_replace(listing.clone());
                     }
                     // Bytes in a partial line are consumed into our bounded buffer too.
-                    credit(&mut connection, start.channel, frame.payload.len()).await?;
+                    let bytes = frame.payload.len() as u32;
+                    credit(&mut connection.writer, start.channel, bytes).await?;
                 }
                 CLOSE => {
                     return Err(close_reason(
@@ -445,31 +447,36 @@ async fn attach_loop(
         return Ok(());
     }
     let channel = attached.channel;
-    loop {
+    'stream: loop {
         let frame = {
             let incoming = read_frame(&mut connection.reader);
             tokio::pin!(incoming);
             loop {
-                tokio::select! {
+                let command = tokio::select! {
                     result = &mut incoming => break result,
-                    () = events.closed() => {
-                        let _ = send(&mut connection.writer, channel, CLOSE, &[]).await;
-                        return Ok(());
+                    () = events.closed() => None,
+                    command = requested.recv() => command,
+                };
+                let Some(command) = command.filter(|_| !events.is_closed()) else {
+                    break 'stream;
+                };
+                match command {
+                    ViewerCommand::Consumed(bytes) => {
+                        credit(&mut connection.writer, channel, bytes).await?
                     }
-                    command = requested.recv() => {
-                        let Some(command) = command.filter(|_| !events.is_closed()) else {
-                            let _ = send(&mut connection.writer, channel, CLOSE, &[]).await;
-                            return Ok(());
+                    ViewerCommand::Resize(size) => {
+                        send(&mut connection.writer, channel, RESIZE, &size.encode()).await?
+                    }
+                    ViewerCommand::Input(bytes) => {
+                        send(&mut connection.writer, channel, DATA, &bytes).await?
+                    }
+                    ViewerCommand::Automatic(bytes) => {
+                        let kind = if use_automatic_input {
+                            AUTOMATIC_INPUT
+                        } else {
+                            DATA
                         };
-                        match command {
-                            ViewerCommand::Consumed(bytes) => send(&mut connection.writer, channel, CREDIT, &bytes.to_le_bytes()).await?,
-                            ViewerCommand::Resize(size) => send(&mut connection.writer, channel, RESIZE, &size.encode()).await?,
-                            ViewerCommand::Input(bytes) => send(&mut connection.writer, channel, DATA, &bytes).await?,
-                            ViewerCommand::Automatic(bytes) => {
-                                let kind = if use_automatic_input { AUTOMATIC_INPUT } else { DATA };
-                                send(&mut connection.writer, channel, kind, &bytes).await?;
-                            }
-                        }
+                        send(&mut connection.writer, channel, kind, &bytes).await?;
                     }
                 }
             }
@@ -491,10 +498,11 @@ async fn attach_loop(
             _ => continue,
         };
         if events.send(event).await.is_err() {
-            let _ = send(&mut connection.writer, channel, CLOSE, &[]).await;
-            return Ok(());
+            break;
         }
     }
+    let _ = send(&mut connection.writer, channel, CLOSE, &[]).await;
+    Ok(())
 }
 
 struct EarlyEvents {
@@ -558,14 +566,12 @@ async fn request<T: DeserializeOwned>(
     Ok((response, early))
 }
 
-async fn credit(connection: &mut Connection, channel: u32, count: usize) -> Result<(), String> {
-    send(
-        &mut connection.writer,
-        channel,
-        CREDIT,
-        &(count as u32).to_le_bytes(),
-    )
-    .await
+async fn credit(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    channel: u32,
+    count: u32,
+) -> Result<(), String> {
+    send(writer, channel, CREDIT, &count.to_le_bytes()).await
 }
 
 async fn send_rpc(
@@ -674,44 +680,38 @@ mod tests {
     #[test]
     fn foreground_job_and_directory_update_the_terminal_label() {
         let mut listing = Listing::default();
-        let mut stream = EventLines::default();
-        let snapshot = notification(
-            "missed",
-            json!({
-                "seq":1,
-                "terminals":[{
-                    "address":"t1", "state":"live", "pid":100,
-                    "argv":["/bin/zsh"], "cwd":"/Users/example"
-                }]
-            }),
-        );
+        let terminal = decode_value(json!({
+            "address":"t1", "state":"live", "pid":100,
+            "argv":["/bin/zsh"], "cwd":"/Users/example"
+        }))
+        .unwrap();
+        listing.replace(1, vec![terminal]);
         let foreground = |seq, data| {
             notification(
                 "event",
                 json!({"type":"foreground", "seq":seq, "terminal":"t1", "data":data}),
             )
         };
-        assert!(stream.apply(&mut listing, &snapshot).unwrap());
         assert_eq!(listing.terminals["t1"].label(), "example");
         let shell = foreground(
             2,
             json!({"pid":100, "name":"zsh", "argv":["-zsh"], "cwd":"/work/hcview"}),
         );
-        assert!(stream.apply(&mut listing, &shell).unwrap());
+        assert!(listing.apply(&shell).unwrap());
         assert_eq!(listing.terminals["t1"].label(), "hcview");
         let codex = foreground(
             3,
             json!({"pid":101, "name":"codex", "argv":["codex", "a prompt"], "cwd":"/work/hcview"}),
         );
-        assert!(stream.apply(&mut listing, &codex).unwrap());
+        assert!(listing.apply(&codex).unwrap());
         assert_eq!(listing.terminals["t1"].label(), "Codex · hcview");
         let same_label = foreground(
             4,
             json!({"pid":102, "name":"codex", "argv":["codex", "a different prompt"], "cwd":"/work/hcview"}),
         );
-        assert!(!stream.apply(&mut listing, &same_label).unwrap());
+        assert!(!listing.apply(&same_label).unwrap());
         let node = foreground(5, json!({"name":"node", "cwd":"/work/hcview"}));
-        assert!(stream.apply(&mut listing, &node).unwrap());
+        assert!(listing.apply(&node).unwrap());
         let status = |seq, data| {
             notification(
                 "event",
@@ -719,23 +719,16 @@ mod tests {
             )
         };
         assert!(
-            stream
-                .apply(
-                    &mut listing,
-                    &status(6, json!({"state":"working", "app":"pi"}))
-                )
+            listing
+                .apply(&status(6, json!({"state":"working", "app":"pi"})))
                 .unwrap()
         );
         assert_eq!(listing.terminals["t1"].label(), "Pi · hcview");
         let shell = foreground(7, json!({"name":"zsh", "cwd":"/work/hcview"}));
-        assert!(stream.apply(&mut listing, &shell).unwrap());
+        assert!(listing.apply(&shell).unwrap());
         assert_eq!(listing.terminals["t1"].label(), "hcview");
-        assert!(stream.apply(&mut listing, &status(8, Value::Null)).unwrap());
-        assert!(
-            stream
-                .apply(&mut listing, &foreground(9, Value::Null))
-                .unwrap()
-        );
+        assert!(listing.apply(&status(8, Value::Null)).unwrap());
+        assert!(listing.apply(&foreground(9, Value::Null)).unwrap());
         assert_eq!(listing.terminals["t1"].label(), "example");
 
         let terminal = listing.terminals.get_mut("t1").unwrap();
@@ -746,7 +739,10 @@ mod tests {
     #[test]
     fn missed_snapshot_replaces_catalog_and_rejects_stale_events() {
         let mut listing = Listing::default();
-        let mut stream = EventLines::default();
+        listing.replace(
+            1,
+            vec![decode_value(json!({"address":"old", "state":"live", "pid":101})).unwrap()],
+        );
         let snapshot = notification(
             "missed",
             json!({
@@ -761,10 +757,11 @@ mod tests {
                 }),
             )
         };
-        assert!(stream.apply(&mut listing, &snapshot).unwrap());
-        assert!(!stream.apply(&mut listing, &removed(3)).unwrap());
+        assert!(listing.apply(&snapshot).unwrap());
+        assert!(!listing.terminals.contains_key("old"));
+        assert!(!listing.apply(&removed(3)).unwrap());
         assert!(listing.terminals.contains_key("t1"));
-        assert!(stream.apply(&mut listing, &removed(5)).unwrap());
+        assert!(listing.apply(&removed(5)).unwrap());
         assert!(listing.terminals.is_empty());
     }
 }
