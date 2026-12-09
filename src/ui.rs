@@ -1,17 +1,21 @@
 mod activity;
 mod connection;
 mod sidebar;
+#[cfg(feature = "tui")]
+mod tui_terminal;
 
 use std::{
     collections::{BTreeMap, HashSet},
+    rc::Rc,
     sync::OnceLock,
     time::{Duration, Instant},
 };
 
 use nsh_core::{
     desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
-    element::desktop::{
-        MenuItem, OpenChange, popup_menu_at, quit, title_bar, window as app_window,
+    element::{
+        AnyElement,
+        desktop::{OpenChange, quit, title_bar, window as app_window},
     },
     keymap::When,
     prelude::*,
@@ -25,6 +29,7 @@ use tokio::{runtime::Handle, sync::oneshot};
 use self::{connection::ConnectionSetup, sidebar::terminal_sidebar};
 
 use crate::{
+    Frontend,
     core::{Attachment, Grid, Listing, Terminal, ViewerCommand, ViewerEvent, start_shell},
     hosts::Host,
     wire::Endpoint,
@@ -38,18 +43,31 @@ const SIDEBAR_BORDER_WIDTH: f32 = 1.0;
 const SIDEBAR_BUTTON_WIDTH: f32 = 28.0;
 const SIDEBAR_RIGHT_INSET: f32 = 10.0;
 const TITLE_BAR_HEIGHT: f32 = 36.0;
+#[cfg(target_os = "macos")]
 const FONT: &str = "Menlo";
+#[cfg(not(target_os = "macos"))]
+const FONT: &str = "monospace";
 const FONT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 18.0;
 const UPDATE_PERIOD: Duration = Duration::from_millis(12);
 const GRID_TIMEOUT: Duration = Duration::from_secs(2);
-static SETTINGS: OnceLock<(Handle, Option<Endpoint>)> = OnceLock::new();
-
-pub fn configure(runtime: Handle, endpoint: Option<Endpoint>) {
-    let _ = SETTINGS.set((runtime, endpoint));
+struct Settings {
+    runtime: Handle,
+    endpoint: Option<Endpoint>,
+    frontend: Frontend,
 }
 
-fn settings() -> &'static (Handle, Option<Endpoint>) {
+static SETTINGS: OnceLock<Settings> = OnceLock::new();
+
+pub fn configure(runtime: Handle, endpoint: Option<Endpoint>, frontend: Frontend) {
+    let _ = SETTINGS.set(Settings {
+        runtime,
+        endpoint,
+        frontend,
+    });
+}
+
+fn settings() -> &'static Settings {
     SETTINGS
         .get()
         .expect("configured before creating the window")
@@ -108,16 +126,43 @@ struct TerminalTarget {
     address: String,
 }
 
+enum TerminalHandle {
+    Desktop(Rc<GhosttyTerminalApi>),
+    #[cfg(feature = "tui")]
+    Tui(Rc<nsh_base::TerminalApi>),
+}
+
+impl TerminalHandle {
+    fn focus(&self) {
+        match self {
+            Self::Desktop(api) => api.focus(),
+            #[cfg(feature = "tui")]
+            Self::Tui(api) => api.focus(),
+        }
+    }
+
+    fn write_bytes(&self, bytes: &[u8]) {
+        match self {
+            Self::Desktop(api) => api.write_bytes(bytes),
+            #[cfg(feature = "tui")]
+            Self::Tui(api) => api.write_bytes(bytes),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct WindowState {
     setup: ConnectionSetup,
     collapsed_hosts: Signal<HashSet<Host>>,
     menu_open: Signal<bool>,
+    narrow_sidebar_open: Signal<bool>,
     viewer: Stored<Option<Viewer>>,
     pending_launch: Stored<Option<PendingLaunch>>,
     launching: Signal<bool>,
     terminal: ComponentRef<GhosttyTerminal>,
-    terminal_generation: Stored<Option<u64>>,
+    #[cfg(feature = "tui")]
+    tui_terminal: ComponentRef<nsh_base::Terminal>,
+    terminal_grid: Stored<Option<(u64, Grid)>>,
     selected: Signal<Option<TerminalTarget>>,
     screen_grid: Signal<Option<Grid>>,
     viewport: Signal<Option<Grid>>,
@@ -130,6 +175,7 @@ struct WindowState {
 impl WindowState {
     fn attach(self, target: TerminalTarget) {
         if self.selected.get_untracked().as_ref() == Some(&target) {
+            self.narrow_sidebar_open.set(false);
             self.focus_terminal();
             return;
         }
@@ -160,6 +206,7 @@ impl WindowState {
             self.notice.set("Terminal view is still opening".into());
             return;
         };
+        self.narrow_sidebar_open.set(false);
         self.detach("Opening terminal…");
         self.setup.pick(target.host.clone());
         self.collapsed_hosts.update(|hosts| {
@@ -170,7 +217,7 @@ impl WindowState {
         // the first paint is decoded at the requested geometry.
         self.screen_grid.set(Some(grid));
         self.viewer.replace(Some(Viewer {
-            attachment: Attachment::start(&settings().0, endpoint, target.address, grid),
+            attachment: Attachment::start(&settings().runtime, endpoint, target.address, grid),
             grid_wait: Some((grid, Instant::now() + GRID_TIMEOUT)),
         }));
     }
@@ -251,7 +298,7 @@ impl WindowState {
         };
         self.pending_launch.replace(Some(PendingLaunch {
             host,
-            outcome: start_shell(&settings().0, endpoint, grid),
+            outcome: start_shell(&settings().runtime, endpoint, grid),
             generation: self.generation.get_untracked(),
         }));
         self.launching.set(true);
@@ -300,18 +347,22 @@ impl WindowState {
 
     fn update(self, cx: Scope<FeedEvent>) {
         self.setup.update(self);
-        if self.update_launch()
-            || self.terminal_generation.get() != Some(self.generation.get_untracked())
-        {
+        if self.update_launch() {
             return;
         }
-        let Some(api) = self.terminal.api::<GhosttyTerminalApi>() else {
+        let Some((generation, actual_grid)) = self.terminal_grid.get() else {
+            return;
+        };
+        if generation != self.generation.get_untracked() {
+            return;
+        }
+        let Some(api) = self.terminal_handle() else {
             return;
         };
         let updates = self.viewer.with(|viewer| {
             let Some(viewer) = viewer else { return Ok(()) };
             if let Some((grid, deadline)) = viewer.grid_wait {
-                if api.cols() != u32::from(grid.cols) || api.rows() != u32::from(grid.rows) {
+                if actual_grid != grid {
                     return if Instant::now() >= deadline {
                         Err(format!(
                             "Could not match the {}×{} terminal grid",
@@ -379,10 +430,23 @@ impl WindowState {
     fn focus_terminal(self) {
         if !self.setup.editing_ssh.get_untracked()
             && self.attached.get_untracked()
-            && let Some(api) = self.terminal.api::<GhosttyTerminalApi>()
+            && let Some(api) = self.terminal_handle()
         {
             api.focus();
         }
+    }
+
+    fn terminal_handle(self) -> Option<TerminalHandle> {
+        #[cfg(feature = "tui")]
+        if settings().frontend.is_tui() {
+            return self
+                .tui_terminal
+                .api::<nsh_base::TerminalApi>()
+                .map(TerminalHandle::Tui);
+        }
+        self.terminal
+            .api::<GhosttyTerminalApi>()
+            .map(TerminalHandle::Desktop)
     }
 
     fn measured_viewport(self) -> Grid {
@@ -394,7 +458,7 @@ impl WindowState {
 
 #[component]
 fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
-    let setup = ConnectionSetup::new(settings().1.clone());
+    let setup = ConnectionSetup::new(settings().endpoint.clone());
     let cell_width = (measure_text(
         &format_font_css(FONT, FONT_SIZE, false, false),
         "0000000000",
@@ -405,11 +469,14 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         setup,
         collapsed_hosts: signal(HashSet::new()),
         menu_open: signal(false),
+        narrow_sidebar_open: signal(false),
         viewer: stored(None),
         pending_launch: stored(None),
         launching: signal(false),
         terminal: component_ref::<GhosttyTerminal>(),
-        terminal_generation: stored(None),
+        #[cfg(feature = "tui")]
+        tui_terminal: component_ref::<nsh_base::Terminal>(),
+        terminal_grid: stored(None),
         selected: signal(None),
         screen_grid: signal(None),
         viewport: signal(None),
@@ -423,17 +490,38 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
     let window_width = signal(DEFAULT_WINDOW_WIDTH);
     let sidebar_fits =
         computed(move || window_width.get() >= MIN_SIDEBAR_WIDTH + MIN_TERMINAL_WIDTH);
-    let sidebar_open = computed(move || sidebar_fits.get() && prefers_sidebar_open.get());
-    let max_sidebar_width =
-        computed(move || (window_width.get() - MIN_TERMINAL_WIDTH).max(MIN_SIDEBAR_WIDTH));
-    let sidebar_width =
-        computed(move || preferred_sidebar_width.get().min(max_sidebar_width.get()));
-    let menu_open = state.menu_open;
-    let input_blocked = computed(move || menu_open.get() || setup.editing_ssh.get());
-    let picker_anchor = element_ref();
+    let narrow_sidebar_open = state.narrow_sidebar_open;
+    let sidebar_open = computed(move || {
+        if sidebar_fits.get() {
+            prefers_sidebar_open.get()
+        } else {
+            narrow_sidebar_open.get() && !setup.editing_ssh.get()
+        }
+    });
+    effect(move || {
+        if sidebar_fits.get() {
+            narrow_sidebar_open.set(false);
+        }
+    });
+    let max_sidebar_width = computed(move || {
+        let width = window_width.get();
+        if sidebar_fits.get() {
+            width - MIN_TERMINAL_WIDTH
+        } else {
+            width.max(MIN_SIDEBAR_WIDTH)
+        }
+    });
+    let sidebar_width = computed(move || {
+        preferred_sidebar_width
+            .get()
+            .min(max_sidebar_width.get())
+            .min(window_width.get())
+    });
+    let input_blocked = computed(move || {
+        state.menu_open.get() || setup.editing_ssh.get() || narrow_sidebar_open.get()
+    });
     set_interval(UPDATE_PERIOD, move || state.update(cx));
 
-    let open_terminals = move || open_terminal_menu(state, picker_anchor, menu_open);
     let press_sidebar_button = move || {
         if setup.editing_ssh.get_untracked() {
             return;
@@ -442,7 +530,10 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
             prefers_sidebar_open.update(|open| *open = !*open);
             state.focus_terminal();
         } else {
-            open_terminals();
+            narrow_sidebar_open.update(|open| *open = !*open);
+            if !narrow_sidebar_open.get_untracked() {
+                state.focus_terminal();
+            }
         }
     };
     let shortcuts = KeyOptions {
@@ -450,7 +541,14 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         over_focused: true,
         ..Default::default()
     };
-    on_key_with("mod+n", shortcuts, move |_| {
+    let (new_key, clipboard_keys) = if settings().frontend.is_tui() {
+        ("F2", None)
+    } else if cfg!(target_os = "macos") {
+        ("mod+n", Some(("mod+c", "mod+v")))
+    } else {
+        ("ctrl+shift+n", Some(("ctrl+shift+c", "ctrl+shift+v")))
+    };
+    on_key_with(new_key, shortcuts, move |_| {
         if !input_blocked.get_untracked() {
             let host = state
                 .selected
@@ -459,16 +557,14 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
             state.launch(host);
         }
     });
-    on_key_with("mod+k", shortcuts, move |_| {
-        if !input_blocked.get_untracked() {
-            open_terminals();
-        }
-    });
     effect(move || {
+        let Some((copy_key, paste_key)) = clipboard_keys else {
+            return;
+        };
         if input_blocked.get() {
             return;
         }
-        on_key_with("mod+c", shortcuts, move |_| {
+        on_key_with(copy_key, shortcuts, move |_| {
             if let Some(api) = state.terminal.api::<GhosttyTerminalApi>() {
                 let selection = api.selection_text();
                 if !selection.is_empty() {
@@ -479,7 +575,7 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
                 }
             }
         });
-        on_key_with("mod+v", shortcuts, move |_| {
+        on_key_with(paste_key, shortcuts, move |_| {
             if !state.attached.get_untracked() {
                 return;
             }
@@ -510,6 +606,10 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
                 max_sidebar_width,
                 preferred_sidebar_width,
             )
+            .style_when(
+                move || !sidebar_fits.get(),
+                |style| style.absolute().top_0().bottom_0().left_0().z_index(1),
+            )
         }))
         .child(terminal_panel(
             state,
@@ -521,14 +621,15 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
             move || setup.editing_ssh.get(),
             move || connection::panel(state),
         ))
-        .child(window_header(
-            sidebar_open,
-            sidebar_fits,
-            sidebar_width,
-            picker_anchor,
-            setup.editing_ssh,
-            press_sidebar_button,
-        ))
+        .child(
+            window_header(
+                sidebar_open,
+                sidebar_width,
+                setup.editing_ssh,
+                press_sidebar_button,
+            )
+            .z_index(2),
+        )
 }
 
 fn title_bar_height() -> Points {
@@ -537,9 +638,7 @@ fn title_bar_height() -> Points {
 
 fn window_header(
     sidebar_open: Memo<bool>,
-    sidebar_fits: Memo<bool>,
     sidebar_width: Memo<f32>,
-    picker_anchor: ElementRef,
     editing_ssh: Signal<bool>,
     on_press: impl Fn() + Copy + 'static,
 ) -> View {
@@ -569,12 +668,9 @@ fn window_header(
             move || !editing_ssh.get(),
             move || {
                 view()
-                    .element_ref(&picker_anchor)
                     .role(AccessibilityRole::Button)
                     .label(move || {
-                        if !sidebar_fits.get() {
-                            "Choose Terminal"
-                        } else if sidebar_open.get() {
+                        if sidebar_open.get() {
                             "Hide Sidebar"
                         } else {
                             "Show Sidebar"
@@ -589,15 +685,18 @@ fn window_header(
                     .rounded(px(6.0))
                     .hover(|style| style.bg(color(44, 54, 70)))
                     .focus_visible(|style| style.bg(color(59, 73, 96)))
-                    .child(
+                    .child(if settings().frontend.is_tui() {
+                        text(move || if sidebar_open.get() { "‹" } else { "›" }).into_element()
+                    } else {
                         view()
                             .w(px(15.0))
                             .h(px(12.0))
                             .rounded(px(3.0))
                             .border(px(1.0))
                             .border_color(stroke)
-                            .child(view().ml(px(4.0)).w(px(1.0)).h_full().bg(stroke)),
-                    )
+                            .child(view().ml(px(4.0)).w(px(1.0)).h_full().bg(stroke))
+                            .into_element()
+                    })
             },
         ))
 }
@@ -608,6 +707,7 @@ fn terminal_panel(
     input_blocked: Memo<bool>,
     sidebar_open: Memo<bool>,
 ) -> impl IntoElement {
+    let tui = settings().frontend.is_tui();
     view()
         .flex_1()
         .min_w(px(0.0))
@@ -662,7 +762,7 @@ fn terminal_panel(
                             .child(
                                 text(move || {
                                     if !sidebar_open.get() {
-                                        return "Press ⌘K to choose a terminal";
+                                        return "Choose a terminal";
                                     }
                                     if state.setup.machines.with(|machines| {
                                         machines.iter().any(|machine| {
@@ -687,22 +787,36 @@ fn terminal_panel(
                 )),
         )
         .child(
-            view().min_h(px(23.0)).flex_row().items_center().child(
-                text(move || {
-                    let notice = state.notice.get();
-                    if notice.is_empty()
-                        && !sidebar_open.get()
-                        && let Some(target) = state.selected.get()
-                        && let Some(machine) = state.setup.machine(&target.host)
-                    {
-                        return machine.label();
-                    }
-                    notice
-                })
-                .flex_1()
-                .text_size(px(12.0))
-                .text_color(color(181, 192, 208)),
-            ),
+            view()
+                .min_h(px(23.0))
+                .flex_row()
+                .items_center()
+                .child(
+                    text(move || {
+                        let notice = state.notice.get();
+                        if notice.is_empty()
+                            && !sidebar_open.get()
+                            && let Some(target) = state.selected.get()
+                            && let Some(machine) = state.setup.machine(&target.host)
+                        {
+                            return machine.label();
+                        }
+                        notice
+                    })
+                    .flex_1()
+                    .when(tui, |notice| notice.min_w(px(0.0)))
+                    .text_size(px(12.0))
+                    .text_color(color(181, 192, 208)),
+                )
+                .when(tui, |footer| {
+                    footer.child(
+                        text("F10 Exit")
+                            .flex_shrink_0()
+                            .ml(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(color(158, 171, 190)),
+                    )
+                }),
         )
 }
 
@@ -723,94 +837,56 @@ fn terminal_choices(list: &Listing) -> impl Iterator<Item = (&Terminal, String)>
         })
 }
 
-fn open_terminal_menu(state: WindowState, anchor: ElementRef, open: Signal<bool>) {
-    if open.get_untracked() || state.setup.editing_ssh.get_untracked() {
-        return;
-    }
-    open.set(true);
-    let generation = state.generation.get_untracked();
-    let location = anchor.measure();
-    spawn(async move {
-        if let Some(location) = location.await {
-            let current = state.selected.get_untracked();
-            let attached = state.attached.get_untracked();
-            let machines = state.setup.machines.get_untracked();
-            let multiple_machines = machines.len() > 1;
-            let mut items = Vec::new();
-            for machine in machines {
-                let mut children = machine.listing.with_untracked(|list| {
-                    if !list.connected {
-                        return Vec::new();
-                    }
-                    terminal_choices(list)
-                        .map(|(terminal, name)| {
-                            let target = TerminalTarget {
-                                host: machine.host.clone(),
-                                address: terminal.address.clone(),
-                            };
-                            MenuItem::new(name)
-                                .checked(attached && current.as_ref() == Some(&target))
-                                .on_select(move || state.attach(target.clone()))
-                        })
-                        .collect::<Vec<_>>()
-                });
-                if machine.listing.with_untracked(|list| list.connected) {
-                    let host = machine.host.clone();
-                    if !children.is_empty() {
-                        children.push(MenuItem::separator());
-                    }
-                    children.push(
-                        MenuItem::new("New Terminal")
-                            .disabled(state.launching.get_untracked())
-                            .on_select(move || state.launch(host.clone())),
-                    );
-                } else if let Some((label, action)) = state.setup.action_for(&machine) {
-                    children.push(MenuItem::new(label).on_select(action));
-                } else {
-                    children.push(MenuItem::new(state.setup.status_for(&machine)).disabled(true));
-                }
-                if matches!(&machine.host, Host::Ssh(_)) {
-                    let host = machine.host.clone();
-                    children.push(MenuItem::separator());
-                    children.push(
-                        MenuItem::new("Forget Machine")
-                            .on_select(move || state.setup.forget(state, &host)),
-                    );
-                }
-                if multiple_machines {
-                    items.push(MenuItem::submenu(machine.label(), children));
-                } else {
-                    items.extend(children);
-                }
-            }
-            if !items.is_empty() {
-                items.push(MenuItem::separator());
-            }
-            items.push(MenuItem::new("Connect over SSH…").on_select(move || {
-                open.set(false);
-                state.setup.edit_ssh(String::new());
-            }));
-            let position = point(
-                location.page.x,
-                location.page.y + location.frame.size.height,
-            );
-            popup_menu_at(items, position).await;
-        }
-        open.set(false);
-        if state.generation.get_untracked() == generation {
-            state.focus_terminal();
-        }
-    });
-}
-
-fn terminal_view(
-    state: WindowState,
-    feeding: Prop<bool>,
-    input_blocked: Memo<bool>,
-) -> impl IntoElement {
+fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bool>) -> AnyElement {
     // Each attachment gets its own native IME field. An emulator reset clears
     // Ghostty's text tracker but leaves the mounted input's old text intact.
     let generation = state.generation.get();
+    let width = move || pane_size(state, true);
+    let height = move || pane_size(state, false);
+    let on_data = move |data: &SharedString| {
+        if state.generation.get_untracked() != generation {
+            return;
+        }
+        let automatic = feeding.get_untracked();
+        if !automatic && input_blocked.get_untracked() {
+            return;
+        }
+        let bytes = data.as_bytes();
+        if bytes.len() > 256 * 1024 {
+            if state.attached.get_untracked() {
+                state.notice.set("Terminal input exceeds 256 KiB".into());
+            }
+            return;
+        }
+        let command = if automatic {
+            ViewerCommand::Automatic(bytes.to_vec())
+        } else {
+            ViewerCommand::Input(bytes.to_vec())
+        };
+        state.command(command);
+    };
+    let on_grid = move |cols: u32, rows: u32| {
+        if state.generation.get_untracked() == generation {
+            let grid = Grid {
+                cols: cols as u16,
+                rows: rows as u16,
+            };
+            state.terminal_grid.replace(Some((generation, grid)));
+            state.command(ViewerCommand::Resize(grid));
+        }
+    };
+    #[cfg(feature = "tui")]
+    if settings().frontend.is_tui() {
+        return tui_terminal::view(
+            &state.tui_terminal,
+            generation,
+            width,
+            height,
+            on_data,
+            on_grid,
+        )
+        .into_element();
+    }
     ghostty_terminal()
         .key(generation.to_string())
         .component_ref(&state.terminal)
@@ -822,42 +898,16 @@ fn terminal_view(
         .padding(px(0.0))
         .auto_detect_links(false)
         .clipboard_write(false)
-        .w(move || pane_size(state, true))
-        .h(move || pane_size(state, false))
+        .w(width)
+        .h(height)
         .flex_shrink(0.0)
-        .on_data(move |data: &SharedString| {
-            if state.generation.get_untracked() != generation {
-                return;
-            }
-            let automatic = feeding.get_untracked();
-            if !automatic && input_blocked.get_untracked() {
-                return;
-            }
-            let bytes = data.as_bytes();
-            if bytes.len() > 256 * 1024 {
-                if state.attached.get_untracked() {
-                    state.notice.set("Terminal input exceeds 256 KiB".into());
-                }
-                return;
-            }
-            let command = if automatic {
-                ViewerCommand::Automatic(bytes.to_vec())
-            } else {
-                ViewerCommand::Input(bytes.to_vec())
-            };
-            state.command(command);
-        })
+        .on_data(on_data)
         .on_resize(move |event: &GhosttyTerminalEvent| {
-            if state.generation.get_untracked() == generation
-                && let GhosttyTerminalEvent::Resize(cols, rows) = *event
-            {
-                state.terminal_generation.replace(Some(generation));
-                state.command(ViewerCommand::Resize(Grid {
-                    cols: cols as u16,
-                    rows: rows as u16,
-                }));
+            if let GhosttyTerminalEvent::Resize(cols, rows) = *event {
+                on_grid(cols, rows);
             }
         })
+        .into_element()
 }
 
 fn pane_size(state: WindowState, horizontal: bool) -> Points {

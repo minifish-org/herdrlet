@@ -11,7 +11,7 @@ The first deliverable is a working macOS proof of concept, not a complete produc
 ## Non-negotiable boundaries
 
 - Use pure Rust for application and UI logic; use NSH's Rust API, not TSX or a JavaScript runtime. Native dependencies such as Zig/C in libghostty are fine.
-- Use `nsh-ghostty` for terminal emulation, rendering and input. Do not write a terminal emulator, renderer, PTY implementation, or local process supervisor.
+- Use `nsh-ghostty` for terminal emulation. Use its desktop widget on macOS and Linux and its Ghostty provider with NSH's terminal widget in the TUI. Reuse their rendering and input. Do not write a terminal emulator, renderer, PTY implementation, or local process supervisor.
 - Use existing Herdr Core (`hc`) as the only runtime/backend. Do not fork, bundle, patch, replace or reimplement it in the PoC. Do not support the legacy Herdr 1 TUI server.
 - Prefer reusing `sheprd-core-client` and any strictly necessary non-GPUI dependencies, subject to actual API, licensing and integration checks. Do not import Sheprd's application UI or terminal emulator.
 - Do not build an agent harness, chat/transcript UI, IDE, file browser, Git UI, worktree manager, separate workspace/space manager, or auxiliary terminal panel. Do not introduce a three-column layout.
@@ -42,7 +42,7 @@ If a gate fails, isolate the missing upstream capability and document a reproduc
 ## Architecture
 
 ```text
-macOS native UI (NSH)                       future: iOS / Android / TUI / Web
+macOS / Linux desktop or TUI (NSH)         future: iOS / Android
         |
         +-- app state: connection, terminal list, selection, status
         |
@@ -101,9 +101,13 @@ Prefer keyboard-first desktop interaction, with an unobtrusive connection/error 
 - Detach on window close, keep agents alive, reconnect safely, and expose a useful error if authentication, protocol negotiation, remote executable or transport fails. Never stop/restart a user's existing core to fix the client.
 - Provide short build/run instructions and a reproducible demo. No artificial backend in the actual app.
 
-### Later — Only after the PoC passes
+### P2 — Linux desktop and TUI
 
-Evaluate NSH's actual iOS/Android backend and nsh-ghostty support; implement a mobile SSH transport if needed. Preserve host verification, safe credential storage and reconnect semantics. Evaluate TUI and Web separately; browser SSH may need a trusted gateway and a TUI backend may need different rendering. Shared Rust logic is a goal, not a guarantee of identical platform rendering. Do not claim support for a platform that has not been built and tested.
+Share the connection model, attachment lifecycle, and Ghostty emulation with macOS. Use NSH's GTK and ratatui backends. Build and exercise both clients with isolated Herdr Core sessions on Linux. The TUI must build without GTK and preserve normal shell keys.
+
+### Later — Mobile
+
+Evaluate NSH's actual iOS/Android backend and nsh-ghostty support and implement a mobile SSH transport if needed. Preserve host verification, safe credential storage and reconnect semantics. Do not claim support for a platform that has not been built and tested. Web and Windows clients are outside this project's scope.
 
 ## Verification and acceptance criteria
 

@@ -12,7 +12,7 @@ use super::{
     activity::{Activity, indicator},
     color,
     connection::Machine,
-    terminal_choices, title_bar_height,
+    settings, terminal_choices, title_bar_height,
 };
 
 pub(super) fn terminal_sidebar(
@@ -20,7 +20,7 @@ pub(super) fn terminal_sidebar(
     width: Memo<f32>,
     max_width: Memo<f32>,
     preferred_width: Signal<f32>,
-) -> impl IntoElement {
+) -> View {
     let drag_start = stored(0.0);
     let divider_active = signal(false);
     view()
@@ -198,12 +198,15 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(color(181, 192, 208)),
                         )
-                        .child(
-                            text(move || if expanded.get() { "▾" } else { "▸" })
-                                .flex_shrink_0()
-                                .text_size(px(13.0))
-                                .text_color(color(138, 151, 170)),
-                        ),
+                        .child(when(
+                            || !settings().frontend.is_tui(),
+                            move || {
+                                text(move || if expanded.get() { "▾" } else { "▸" })
+                                    .flex_shrink_0()
+                                    .text_size(px(13.0))
+                                    .text_color(color(138, 151, 170))
+                            },
+                        )),
                 )
                 .child(
                     sidebar_button(
@@ -378,7 +381,10 @@ fn button_text(label: &'static str) -> Text {
         .text_color(color(193, 205, 222))
 }
 
-fn plus_icon() -> View {
+fn plus_icon() -> impl IntoElement {
+    if settings().frontend.is_tui() {
+        return text("+").into_element();
+    }
     let stroke = color(224, 233, 246);
     view()
         .relative()
@@ -402,4 +408,5 @@ fn plus_icon() -> View {
                 .h(px(10.0))
                 .bg(stroke),
         )
+        .into_element()
 }

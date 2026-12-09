@@ -23,7 +23,7 @@ impl Machine {
         let mut listing = Listing::default();
         let (endpoint, catalog) = match endpoint {
             Ok(endpoint) => {
-                let catalog = Catalog::start(&settings().0, endpoint.clone());
+                let catalog = Catalog::start(&settings().runtime, endpoint.clone());
                 (Some(endpoint), Some(catalog))
             }
             Err(error) => {
@@ -41,7 +41,8 @@ impl Machine {
 
     pub(super) fn label(&self) -> String {
         match &self.host {
-            Host::Local => "This Mac".into(),
+            Host::Local if cfg!(target_os = "macos") => "This Mac".into(),
+            Host::Local => "This computer".into(),
             Host::Ssh(address) => address.clone(),
         }
     }
@@ -222,7 +223,7 @@ impl ConnectionSetup {
         machine.listing.set(Listing::default());
         machine
             .catalog
-            .replace(Some(Catalog::start(&settings().0, endpoint)));
+            .replace(Some(Catalog::start(&settings().runtime, endpoint)));
     }
 
     pub(super) fn status_for(self, machine: &Machine) -> &'static str {
@@ -350,7 +351,7 @@ impl ConnectionSetup {
     fn check_local_start(self) {
         self.local_start.set(Some(LocalStart::Checking));
         let generation = self.local_generation.with(|current| *current);
-        let task = settings().0.spawn(local_core_executable());
+        let task = settings().runtime.spawn(local_core_executable());
         self.await_result(async move {
             let result = task.await;
             if self.local_generation.with(|current| *current) == generation {
@@ -376,7 +377,7 @@ impl ConnectionSetup {
         let generation = self.local_generation.with(|current| *current);
         let start = executable.clone();
         let task = settings()
-            .0
+            .runtime
             .spawn(async move { start_local_core(&start, &socket).await });
         self.await_result(async move {
             let result = task

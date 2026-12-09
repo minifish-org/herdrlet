@@ -77,7 +77,7 @@ impl Endpoint {
             ));
         }
         let file = format!("{session}.sock");
-        if let Some(runtime) = env_path("XDG_RUNTIME_DIR") {
+        if let Some(runtime) = env_path("XDG_RUNTIME_DIR").or_else(login_runtime_dir) {
             return Ok(Self::Local(runtime.join("herdr-core").join(file)));
         }
         let state = env_path("XDG_STATE_HOME")
@@ -109,6 +109,18 @@ fn env_path(name: &str) -> Option<PathBuf> {
     env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+}
+
+fn login_runtime_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        // getuid has no arguments or preconditions. Match Core's Linux login fallback.
+        let uid = unsafe { libc::getuid() };
+        let path = PathBuf::from(format!("/run/user/{uid}"));
+        path.is_dir().then_some(path)
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
 }
 
 pub async fn local_core_executable() -> Result<PathBuf, String> {
@@ -328,10 +340,11 @@ impl Connection {
         let mut errors = ssh.errors.lock().unwrap_or_else(|error| error.into_inner());
         let message = String::from_utf8_lossy(errors.make_contiguous());
         let message = message.trim();
-        if message.is_empty() {
-            context.to_string()
-        } else {
-            format!("{context}: {message}")
+        // Keep the last SSH diagnostic visible in the sidebar's compact summary.
+        match message.rsplit_once('\n') {
+            Some((details, summary)) => format!("{summary}\n{context}\n{details}"),
+            None if !message.is_empty() => format!("{message}\n{context}"),
+            None => context.to_string(),
         }
     }
 }
