@@ -788,6 +788,7 @@ name = "hcview"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "nsh-base",
  "nsh-core",
  "nsh-ghostty",
  "nsh-platform-macos",

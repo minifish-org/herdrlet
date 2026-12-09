@@ -1,11 +1,17 @@
+mod activity;
+
 use std::{
     collections::BTreeMap,
     sync::OnceLock,
     time::{Duration, Instant},
 };
 
+use nsh_base::{HandleEdge, ResizeHandleState, resize_handle};
 use nsh_core::{
-    element::desktop::{MenuItem, OpenChange, popup_menu_at, quit, window as app_window},
+    desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
+    element::desktop::{
+        MenuItem, OpenChange, popup_menu_at, quit, title_bar, window as app_window,
+    },
     keymap::When,
     prelude::*,
 };
@@ -15,11 +21,21 @@ use nsh_ghostty::{
 };
 use tokio::{runtime::Handle, sync::oneshot};
 
+use self::activity::{Activity, indicator};
+
 use crate::{
     core::{Attachment, Catalog, Grid, Listing, Terminal, ViewerCommand, ViewerEvent, start_shell},
     wire::Endpoint,
 };
 
+const DEFAULT_WINDOW_WIDTH: f32 = 920.0;
+const DEFAULT_SIDEBAR_WIDTH: f32 = 228.0;
+const MIN_SIDEBAR_WIDTH: f32 = 168.0;
+const MIN_TERMINAL_WIDTH: f32 = 240.0;
+const SIDEBAR_BORDER_WIDTH: f32 = 1.0;
+const SIDEBAR_BUTTON_WIDTH: f32 = 28.0;
+const SIDEBAR_RIGHT_INSET: f32 = 10.0;
+const TITLE_BAR_HEIGHT: f32 = 36.0;
 const FONT: &str = "Menlo";
 const FONT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 18.0;
@@ -40,10 +56,16 @@ enum FeedEvent {
 #[component]
 pub fn App() -> impl IntoElement {
     let feeding = signal(false);
+    let mut bar = TitleBarOptions::default();
+    bar.style = TitleBarStyle::Hidden;
+    bar.height = Some(px(TITLE_BAR_HEIGHT));
+    let mut attributes = WindowAttributes::default();
+    attributes.title_bar = Some(bar);
     app_window()
         .id("main")
         .title("hcview")
-        .default_size(Size::new(px(920.0), px(620.0)))
+        .attributes(attributes)
+        .default_size(Size::new(px(DEFAULT_WINDOW_WIDTH), px(652.0)))
         .on_open_change(|change: &OpenChange| {
             if !change.open {
                 quit();
@@ -91,6 +113,12 @@ struct WindowState {
 
 impl WindowState {
     fn attach(self, address: String) {
+        if self.selected.get_untracked().as_ref() == Some(&address)
+            && self.viewer.with(|viewer| viewer.is_some())
+        {
+            self.focus_terminal();
+            return;
+        }
         if !self.listing.with_untracked(|list| {
             list.connected
                 && list
@@ -128,6 +156,7 @@ impl WindowState {
         self.generation
             .update(|value| *value = value.wrapping_add(1));
         self.viewer.replace(None);
+        self.selected.set(None);
         self.attached.set(false);
         self.screen_grid.set(None);
         self.notice.set(notice.to_owned());
@@ -333,12 +362,30 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         notice: signal(String::new()),
         generation: signal(0),
     };
+    let prefers_sidebar_open = signal(true);
+    let preferred_sidebar_width = signal(DEFAULT_SIDEBAR_WIDTH);
+    let window_width = signal(DEFAULT_WINDOW_WIDTH);
+    let sidebar_fits =
+        computed(move || window_width.get() >= MIN_SIDEBAR_WIDTH + MIN_TERMINAL_WIDTH);
+    let sidebar_open = computed(move || sidebar_fits.get() && prefers_sidebar_open.get());
+    let max_sidebar_width =
+        computed(move || (window_width.get() - MIN_TERMINAL_WIDTH).max(MIN_SIDEBAR_WIDTH));
+    let sidebar_width =
+        computed(move || preferred_sidebar_width.get().min(max_sidebar_width.get()));
     let menu_open = signal(false);
-    let picker_button = element_ref();
+    let picker_anchor = element_ref();
     set_interval(UPDATE_PERIOD, move || state.update(cx));
 
     let new_terminal = move || state.launch();
-    let open_terminals = move || open_terminal_menu(state, picker_button, menu_open);
+    let open_terminals = move || open_terminal_menu(state, picker_anchor, menu_open);
+    let press_sidebar_button = move || {
+        if sidebar_fits.get_untracked() {
+            prefers_sidebar_open.update(|open| *open = !*open);
+            state.focus_terminal();
+        } else {
+            open_terminals();
+        }
+    };
     let shortcuts = KeyOptions {
         when: When::Always,
         over_focused: true,
@@ -386,36 +433,324 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
     view()
         .relative()
         .flex_1()
+        .flex_row()
+        .bg(color(22, 25, 34))
+        .on_layout(move |bounds: &Bounds<Points>| window_width.set(bounds.size.width.0))
+        .child(when(sidebar_open, move || {
+            terminal_sidebar(
+                state,
+                new_terminal,
+                sidebar_width,
+                max_sidebar_width,
+                preferred_sidebar_width,
+            )
+        }))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_col()
+                .pt(title_bar_height)
+                .child(terminal_panel(
+                    state,
+                    props.feeding,
+                    menu_open,
+                    sidebar_open,
+                    destination,
+                )),
+        )
+        .child(window_header(
+            sidebar_open,
+            sidebar_fits,
+            sidebar_width,
+            picker_anchor,
+            press_sidebar_button,
+        ))
+}
+
+fn title_bar_height() -> Points {
+    title_bar().top.max(px(TITLE_BAR_HEIGHT))
+}
+
+fn window_header(
+    sidebar_open: Memo<bool>,
+    sidebar_fits: Memo<bool>,
+    sidebar_width: Memo<f32>,
+    picker_anchor: ElementRef,
+    on_press: impl Fn() + 'static,
+) -> View {
+    let stroke = color(156, 168, 187);
+    view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .h(title_bar_height)
+        .flex_row()
+        .items_center()
+        .pl(move || {
+            let leading = title_bar().left + px(8.0);
+            if sidebar_open.get() {
+                px(sidebar_width.get()
+                    - SIDEBAR_BORDER_WIDTH
+                    - SIDEBAR_RIGHT_INSET
+                    - SIDEBAR_BUTTON_WIDTH)
+                .max(leading)
+            } else {
+                leading
+            }
+        })
+        .window_drag(true)
+        .child(
+            view()
+                .element_ref(&picker_anchor)
+                .role(AccessibilityRole::Button)
+                .label(move || {
+                    if !sidebar_fits.get() {
+                        "Choose Terminal"
+                    } else if sidebar_open.get() {
+                        "Hide Sidebar"
+                    } else {
+                        "Show Sidebar"
+                    }
+                })
+                .focusable(true)
+                .window_drag(false)
+                .on_press(on_press)
+                .size(px(SIDEBAR_BUTTON_WIDTH))
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .hover(|style| style.bg(color(44, 54, 70)))
+                .focus_visible(|style| style.bg(color(59, 73, 96)))
+                .child(
+                    view()
+                        .w(px(15.0))
+                        .h(px(12.0))
+                        .rounded(px(3.0))
+                        .border(px(1.0))
+                        .border_color(stroke)
+                        .child(view().ml(px(4.0)).w(px(1.0)).h_full().bg(stroke)),
+                ),
+        )
+}
+
+#[derive(Clone, PartialEq)]
+struct SidebarTerminal {
+    address: String,
+    name: String,
+    activity: Activity,
+}
+
+fn terminal_sidebar(
+    state: WindowState,
+    new_terminal: impl Fn() + 'static,
+    width: Memo<f32>,
+    max_width: Memo<f32>,
+    preferred_width: Signal<f32>,
+) -> impl IntoElement {
+    let rows = computed(move || {
+        state.listing.with(|list| {
+            terminal_choices(list)
+                .map(|(terminal, name)| SidebarTerminal {
+                    address: terminal.address.clone(),
+                    name,
+                    activity: Activity::from_report(
+                        terminal.status.as_ref().map(|s| s.state.as_str()),
+                    ),
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let drag_start = stored(0.0);
+    let divider_active = signal(false);
+    view()
+        .relative()
+        .w(move || px(width.get()))
+        .flex_shrink_0()
         .flex_col()
-        .bg(color(20, 23, 29))
+        .pt(title_bar_height)
+        .bg(color(27, 31, 39))
+        .border_r(px(SIDEBAR_BORDER_WIDTH))
+        .border_color(move || {
+            if divider_active.get() {
+                color(99, 119, 146)
+            } else {
+                color(45, 52, 64)
+            }
+        })
         .child(
             view()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
-                .p(px(8.0))
+                .pl(px(15.0))
+                .pr(px(SIDEBAR_RIGHT_INSET))
+                .py(px(9.0))
                 .child(
-                    button("New Terminal", new_terminal)
-                        .tooltip(text("New Terminal (⌘N)"))
-                        .bg(color(42, 76, 128))
+                    text("Terminals")
+                        .flex_1()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(181, 192, 208)),
+                )
+                .child(
+                    view()
+                        .role(AccessibilityRole::Button)
+                        .label("New Terminal")
+                        .focusable(true)
                         .disabled(move || {
                             state.launching.get() || !state.listing.with(|list| list.connected)
-                        }),
-                )
-                .child(
-                    button(move || selected_label(state), open_terminals)
-                        .element_ref(&picker_button)
-                        .tooltip(text("Open terminal (⌘K)"))
-                        .disabled(move || !state.listing.with(|list| list.connected)),
-                )
-                .child(view().flex_1())
-                .child(dynamic(move || {
-                    state
-                        .listing
-                        .with(|list| !list.connected && list.notice.is_some())
-                        .then(|| button("Reconnect", move || state.reconnect()))
-                })),
+                        })
+                        .on_press(new_terminal)
+                        .w(px(SIDEBAR_BUTTON_WIDTH))
+                        .h(px(26.0))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.0))
+                        .bg(color(45, 54, 68))
+                        .hover(|style| style.bg(color(56, 68, 85)))
+                        .focus_visible(|style| style.bg(color(58, 75, 101)))
+                        .child(
+                            view()
+                                .relative()
+                                .size(px(10.0))
+                                .pointer_events(PointerEvents::None)
+                                .child(
+                                    view()
+                                        .absolute()
+                                        .left(px(0.0))
+                                        .top(px(4.0))
+                                        .w(px(10.0))
+                                        .h(px(2.0))
+                                        .bg(color(224, 233, 246)),
+                                )
+                                .child(
+                                    view()
+                                        .absolute()
+                                        .left(px(4.0))
+                                        .top(px(0.0))
+                                        .w(px(2.0))
+                                        .h(px(10.0))
+                                        .bg(color(224, 233, 246)),
+                                ),
+                        ),
+                ),
         )
+        .child(
+            scroll().flex_1().min_h(px(0.0)).child(
+                view()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .px(px(8.0))
+                    .pb(px(8.0))
+                    .child(each(
+                        move || rows.get(),
+                        |row| row.address.clone(),
+                        move |row, _| terminal_row(state, row),
+                    )),
+            ),
+        )
+        .child(dynamic(move || {
+            state
+                .listing
+                .with(|list| !list.connected && list.notice.is_some())
+                .then(|| {
+                    view()
+                        .px(px(8.0))
+                        .pb(px(8.0))
+                        .child(button("Reconnect", move || state.reconnect()))
+                })
+        }))
+        .child(
+            resize_handle()
+                .edge(HandleEdge::Trailing)
+                .accessibility_label("Resize Sidebar")
+                .on_state_change(move |status: &ResizeHandleState| {
+                    divider_active.set(*status != ResizeHandleState::Idle);
+                })
+                .on_drag_start(move || {
+                    drag_start.replace(width.get_untracked());
+                })
+                .on_drag_move(move |offset: &Points| {
+                    let max = max_width.get_untracked();
+                    preferred_width
+                        .set((drag_start.get() + offset.0).clamp(MIN_SIDEBAR_WIDTH, max));
+                })
+                .on_drag_end(move |_: &Points| state.focus_terminal()),
+        )
+}
+
+fn terminal_row(state: WindowState, row: ReadSignal<SidebarTerminal>) -> View {
+    let activity = computed(move || row.with(|row| row.activity));
+    let selected = computed(move || {
+        state.selected.with(|selected| {
+            selected
+                .as_ref()
+                .is_some_and(|id| row.with(|row| row.address == *id))
+        })
+    });
+    view()
+        .role(AccessibilityRole::Button)
+        .label(move || row.with(|row| row.name.clone()))
+        .optional_hint(move || activity.get().label().map(SharedString::from))
+        .accessibility_state(move || AccessibilityState {
+            selected: selected.get(),
+            ..Default::default()
+        })
+        .focusable(true)
+        .on_press(move || state.attach(row.with_untracked(|row| row.address.clone())))
+        .bg(move || {
+            if selected.get() {
+                color(50, 62, 81)
+            } else {
+                color(27, 31, 39)
+            }
+        })
+        .hover(|style| style.bg(color(44, 54, 70)))
+        .focus_visible(|style| style.bg(color(59, 73, 96)))
+        .rounded(px(7.0))
+        .flex_row()
+        .items_center()
+        .h(px(34.0))
+        .min_w(px(0.0))
+        .px(px(8.0))
+        .gap(px(6.0))
+        .child(indicator(activity))
+        .child(
+            text(move || row.with(|row| row.name.clone()))
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .text_size(px(13.0))
+                .text_color(move || {
+                    if selected.get() {
+                        color(242, 246, 253)
+                    } else {
+                        color(202, 212, 227)
+                    }
+                }),
+        )
+        .child(
+            text(move || activity.get().label().unwrap_or(""))
+                .flex_shrink_0()
+                .text_size(px(10.0))
+                .text_color(move || activity.get().color()),
+        )
+}
+
+fn terminal_panel(
+    state: WindowState,
+    feeding: Prop<bool>,
+    menu_open: Signal<bool>,
+    sidebar_open: Memo<bool>,
+    destination: Option<String>,
+) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_col()
+        .pt(px(10.0))
+        .px(px(10.0))
         .child(
             view()
                 .relative()
@@ -435,16 +770,17 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
                         state.viewport.set(Some(next));
                     }
                 })
-                .child(
-                    scroll().horizontal().h_full().min_w(px(0.0)).child(
-                        scroll()
-                            .w(move || pane_size(state, true))
-                            .h(move || visible_height(state))
-                            .child(dynamic(move || {
-                                terminal_view(state, props.feeding, menu_open)
-                            })),
-                    ),
-                )
+                .child(when(
+                    move || state.selected.with(Option::is_some),
+                    move || {
+                        scroll().horizontal().h_full().min_w(px(0.0)).child(
+                            scroll()
+                                .w(move || pane_size(state, true))
+                                .h(move || visible_height(state))
+                                .child(dynamic(move || terminal_view(state, feeding, menu_open))),
+                        )
+                    },
+                ))
                 .child(dynamic(move || {
                     if state.listing.with(|list| list.connected)
                         && state.selected.get().is_none()
@@ -455,11 +791,24 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
                             .inset_0()
                             .items_center()
                             .justify_center()
+                            .px(px(12.0))
                             .pointer_events(PointerEvents::None)
                             .child(
-                                text("⌘N starts a shell. ⌘K opens an existing terminal.")
-                                    .text_size(px(14.0))
-                                    .text_color(color(188, 198, 211)),
+                                text(move || {
+                                    state.listing.with(|list| {
+                                        if list.terminals.values().any(Terminal::available) {
+                                            if sidebar_open.get() {
+                                                "Choose a terminal"
+                                            } else {
+                                                "Press ⌘K to choose a terminal"
+                                            }
+                                        } else {
+                                            "Press ⌘N to start a shell"
+                                        }
+                                    })
+                                })
+                                .text_size(px(14.0))
+                                .text_color(color(188, 198, 211)),
                             )
                     } else {
                         view()
@@ -467,23 +816,16 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
                 })),
         )
         .child(
-            view()
-                .min_h(px(29.0))
-                .px(px(10.0))
-                .flex_row()
-                .items_center()
-                .child(
-                    text(move || window_status(state, destination.as_deref()))
-                        .flex_1()
-                        .text_size(px(12.0))
-                        .text_color(color(188, 198, 211)),
-                ),
+            view().min_h(px(23.0)).flex_row().items_center().child(
+                text(move || window_status(state, destination.as_deref()))
+                    .flex_1()
+                    .text_size(px(12.0))
+                    .text_color(color(181, 192, 208)),
+            ),
         )
 }
 
 fn window_status(state: WindowState, destination: Option<&str>) -> String {
-    let attached = state.attached.get();
-    let selected = state.selected.get();
     let notice = state.notice.get();
     state.listing.with(|listing| {
         let mut parts = Vec::new();
@@ -495,14 +837,6 @@ fn window_status(state: WindowState, destination: Option<&str>) -> String {
                 "Connecting…"
             });
         }
-        if attached
-            && let Some(status) = selected
-                .as_ref()
-                .and_then(|id| listing.terminals.get(id))
-                .and_then(|terminal| terminal.status.as_ref())
-        {
-            parts.push(status_label(&status.state));
-        }
         if !notice.is_empty() {
             parts.push(&notice);
         } else if let Some(error) = &listing.notice {
@@ -510,17 +844,6 @@ fn window_status(state: WindowState, destination: Option<&str>) -> String {
         }
         parts.join(" · ")
     })
-}
-
-fn status_label(state: &str) -> &str {
-    match state {
-        "working" => "Working",
-        "idle" => "Idle",
-        "blocked" => "Needs attention",
-        "done" => "Done",
-        "error" => "Error",
-        reported => reported,
-    }
 }
 
 fn terminal_choices(list: &Listing) -> impl Iterator<Item = (&Terminal, String)> {
@@ -557,13 +880,7 @@ fn open_terminal_menu(state: WindowState, anchor: ElementRef, open: Signal<bool>
                         let address = terminal.address.clone();
                         MenuItem::new(label)
                             .checked(attached && current.as_ref() == Some(&address))
-                            .on_select(move || {
-                                let already_open = state.attached.get_untracked()
-                                    && state.selected.get_untracked().as_ref() == Some(&address);
-                                if !already_open {
-                                    state.attach(address.clone());
-                                }
-                            })
+                            .on_select(move || state.attach(address.clone()))
                     })
                     .collect::<Vec<_>>()
             });
@@ -640,18 +957,6 @@ fn terminal_view(
                 }));
             }
         })
-}
-
-fn selected_label(state: WindowState) -> String {
-    let Some(id) = state.selected.get() else {
-        return "Terminals  ▾".into();
-    };
-    state.listing.with(|list| {
-        let label = terminal_choices(list)
-            .find(|(terminal, _)| terminal.address == id)
-            .map_or_else(|| "Terminal".to_owned(), |(_, label)| label);
-        format!("{label}  ▾")
-    })
 }
 
 fn pane_size(state: WindowState, horizontal: bool) -> Points {

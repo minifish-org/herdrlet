@@ -21,11 +21,17 @@ cargo run --locked -- --ssh my-ssh-alias
 
 The SSH alias uses OpenSSH configuration, agent, and known hosts. The host key must already be trusted. The remote command is `hc connect` with no PTY, and `hc` must be in the remote noninteractive PATH. SSH diagnostics appear in the connection status.
 
-Click **New Terminal** or press ⌘N to start a shell in the execution host’s home directory. hcview prefers zsh and uses the host’s usual shell if zsh is unavailable. Type commands and change directories in the shell as usual.
+Click the sidebar’s **+** button or press ⌘N to start a shell in the execution host’s home directory. hcview prefers zsh and uses the host’s usual shell if zsh is unavailable. Type commands and change directories in the shell as usual.
 
-Press ⌘K and choose a terminal by name. It opens ready for input, using this window’s size. Switching terminals or closing the window keeps the program running.
+Choose a terminal in the sidebar, or press ⌘K to switch by keyboard. The selected terminal opens ready for input, using the terminal pane’s size. Switching terminals or closing the window keeps the program running.
 
-A terminal keeps its assigned name. Otherwise its label follows the current folder for a shell, or the running program and folder for an app such as **Codex · hcview**. **Reconnect** appears if the connection fails.
+Drag the sidebar’s right edge to adjust its width. Click the sidebar icon above **+** to hide the list and expand the current terminal. The icon moves next to the window controls to show the sidebar at its previous width. ⌘K still opens the picker.
+
+Windows narrower than 408 points hide the sidebar automatically. Click the icon or press ⌘K to choose a terminal. Widening the window restores the previous sidebar setting and width.
+
+A terminal keeps its assigned name. Otherwise its label follows the current folder for a shell, or the running program and folder for an app such as **Codex · hcview**. The sidebar shows Herdr’s reported status. Working and blocked statuses pulse at different tempos, and completion and errors highlight once. Idle terminals and terminals without a report use steady markers. The sidebar follows macOS Reduce Motion.
+
+**Reconnect** appears if the connection fails.
 
 ## Reproduce the local demo
 
@@ -81,7 +87,7 @@ Tested on an Apple M4 with 16 GB RAM, macOS 27.2.1, Rust 1.97.0 and `hc 0.1.23`.
 | ID | Result | Evidence |
 | --- | --- | --- |
 | A1 | PASS | `cargo build --locked` and `cargo run --locked` with the disposable `HC_SOCKET` opened a native AppKit window. |
-| A2 | PASS | Created a shell with `hc run --bg`, listed it in the window, attached, typed a `printf` command and copied `hcview-native-visible` from the Ghostty view. The same output was available through `hc read`. One click on **New Terminal** started zsh 5.9 at the fixture host’s home and accepted input immediately. |
+| A2 | PASS | Created a shell with `hc run --bg`, listed it in the window, attached, typed a `printf` command and copied `hcview-native-visible` from the Ghostty view. The same output was available through `hc read`. In the sidebar build, clicking a row focused that terminal for input, ⌘K switched terminals, and ⌘N started zsh 5.9 in the fixture home. |
 | A3 | PARTIAL | Native selection, copy, paste, committed Chinese text and emoji passed. Resizing the window changed Herdr's grid from 117×30 to 99×24. The pinned Ghostty frame probe verified truecolor RGB(17,34,51), wide glyphs, cursor addressing and alternate screen. A system IME composition session and native live Kitty image display were **NOT RUN**. |
 | A4 | PARTIAL | Codex 0.174.0-alpha.17 opened its slash menu and responded to Down. Claude Code 2.1.158 responded to theme selection and advanced to login. Pi 1.6.0 opened the slash menu and responded to Down. Each used the real hc runtime and the hcview attachment worker. Model responses and tool approvals were **NOT RUN**. |
 | A5 | PASS | Window close exited hcview. The disposable terminal stayed at `t1`, PID 34806. The ticker advanced from 000060 to 000061 while closed. The reopened native view recovered the earlier marker and ticks through 000066. |
@@ -90,6 +96,8 @@ Tested on an Apple M4 with 16 GB RAM, macOS 27.2.1, Rust 1.97.0 and `hc 0.1.23`.
 | A8 | SHORT RUN PASS | The fixture wrote 200 lines of 99 bytes per batch with 50 ms sleeps, up to 600 batches. While it ran, native input wrote a marker and five round trips switched between two terminals. One-second post-detach RSS was 132 MiB from a 158 MiB pre-run sample. The five load samples were 19–30% CPU and 132–133 MiB RSS. The synthetic typing action took 0.81 s, including the automation's inter-key delays. Long-duration stability was **NOT RUN**. |
 | A9 | PASS | Browsing the menu left the other viewer’s input and grid unchanged. Selecting a terminal set the size and enabled input. Switching and closing left the fixture live. Reconnection did not replay old input. |
 | A10 | PASS | `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` passed with six tests. |
+
+In the sidebar test, real OSC 7501 updates showed all five reported states and cleared the label when the report was removed. macOS accessibility exposed each state. Frame samples showed a moving Working marker and a still Idle marker. Closing the window preserved all three fixture processes.
 
 A native keyboard run also verified ⌘N, keyboard selection and Esc in the system terminal menu, and focus restoration on dismissal. Picker navigation kept the terminal grid stable and sent zero input bytes to the attached shell.
 
