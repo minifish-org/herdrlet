@@ -147,6 +147,9 @@ impl Listing {
         self.seq = seq;
         self.terminals = terminals
             .into_iter()
+            // A selected host has its own direct connection. Its Core can also
+            // mirror peers, whose addresses are prefixed with `machine/`.
+            .filter(|terminal| !terminal.address.contains('/'))
             .map(|t| (t.address.clone(), t))
             .collect();
     }
@@ -168,7 +171,10 @@ impl Listing {
             return Ok(false);
         }
         self.seq = seq;
-        let Some(address) = params["terminal"].as_str() else {
+        let Some(address) = params["terminal"]
+            .as_str()
+            .filter(|address| !address.contains('/'))
+        else {
             return Ok(false);
         };
         let data = &params["data"];
@@ -746,7 +752,10 @@ mod tests {
         let snapshot = notification(
             "missed",
             json!({
-                "seq":4, "terminals":[{"address":"t1", "state":"live", "pid":100}]
+                "seq":4, "terminals":[
+                    {"address":"t1", "state":"live", "pid":100},
+                    {"address":"peer/t1", "state":"live", "pid":200}
+                ]
             }),
         );
         let removed = |seq| {
@@ -759,9 +768,19 @@ mod tests {
         };
         assert!(listing.apply(&snapshot).unwrap());
         assert!(!listing.terminals.contains_key("old"));
+        assert!(!listing.terminals.contains_key("peer/t1"));
         assert!(!listing.apply(&removed(3)).unwrap());
         assert!(listing.terminals.contains_key("t1"));
-        assert!(listing.apply(&removed(5)).unwrap());
+        let peer = notification(
+            "event",
+            json!({
+                "type":"created", "seq":5, "terminal":"peer/t2",
+                "data":{"address":"peer/t2", "state":"live", "pid":201}
+            }),
+        );
+        assert!(!listing.apply(&peer).unwrap());
+        assert_eq!(listing.seq, 5);
+        assert!(listing.apply(&removed(6)).unwrap());
         assert!(listing.terminals.is_empty());
     }
 }

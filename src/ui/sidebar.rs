@@ -1,0 +1,405 @@
+use nsh_base::{HandleEdge, ResizeHandleState, resize_handle};
+use nsh_core::{
+    element::desktop::{MenuItem, popup_menu_at},
+    prelude::*,
+};
+
+use crate::hosts::Host;
+
+use super::{
+    MIN_SIDEBAR_WIDTH, SIDEBAR_BORDER_WIDTH, SIDEBAR_BUTTON_WIDTH, SIDEBAR_RIGHT_INSET,
+    TerminalTarget, WindowState,
+    activity::{Activity, indicator},
+    color,
+    connection::Machine,
+    terminal_choices, title_bar_height,
+};
+
+pub(super) fn terminal_sidebar(
+    state: WindowState,
+    width: Memo<f32>,
+    max_width: Memo<f32>,
+    preferred_width: Signal<f32>,
+) -> impl IntoElement {
+    let drag_start = stored(0.0);
+    let divider_active = signal(false);
+    view()
+        .relative()
+        .w(move || px(width.get()))
+        .flex_shrink_0()
+        .flex_col()
+        .pt(title_bar_height)
+        .bg(color(27, 31, 39))
+        .border_r(px(SIDEBAR_BORDER_WIDTH))
+        .border_color(move || {
+            if divider_active.get() {
+                color(99, 119, 146)
+            } else {
+                color(45, 52, 64)
+            }
+        })
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .pl(px(15.0))
+                .pr(px(SIDEBAR_RIGHT_INSET))
+                .py(px(9.0))
+                .child(
+                    text("Hosts")
+                        .flex_1()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(181, 192, 208)),
+                )
+                .child(
+                    sidebar_button(plus_icon(), "Connect over SSH", move || {
+                        state.setup.edit_ssh(String::new());
+                    })
+                    .w(px(SIDEBAR_BUTTON_WIDTH)),
+                ),
+        )
+        .child(
+            scroll().flex_1().min_h(px(0.0)).child(
+                view()
+                    .flex_col()
+                    .gap(px(9.0))
+                    .pl(px(8.0))
+                    .pr(px(SIDEBAR_RIGHT_INSET))
+                    .pb(px(8.0))
+                    .child(each(
+                        state.setup.machines,
+                        |machine| machine.host.clone(),
+                        move |machine, _| machine_section(state, machine),
+                    )),
+            ),
+        )
+        .child(
+            resize_handle()
+                .edge(HandleEdge::Trailing)
+                .accessibility_label("Resize Sidebar")
+                .on_state_change(move |status: &ResizeHandleState| {
+                    divider_active.set(*status != ResizeHandleState::Idle);
+                })
+                .on_drag_start(move || {
+                    drag_start.replace(width.get_untracked());
+                })
+                .on_drag_move(move |offset: &Points| {
+                    let max = max_width.get_untracked();
+                    preferred_width
+                        .set((drag_start.get() + offset.0).clamp(MIN_SIDEBAR_WIDTH, max));
+                })
+                .on_drag_end(move |_: &Points| state.focus_terminal()),
+        )
+}
+
+fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
+    let expanded = computed(move || {
+        machine.with(|machine| {
+            state
+                .collapsed_hosts
+                .with(|collapsed| !collapsed.contains(&machine.host))
+        })
+    });
+    let name = computed(move || machine.with(Machine::label));
+    let connected = computed(move || machine.with(|machine| machine.listing.with(|l| l.connected)));
+    let error =
+        computed(move || machine.with(|machine| machine.listing.with(|l| l.notice.clone())));
+    let status = computed(move || machine.with(|machine| state.setup.status_for(machine)));
+    let rows = computed(move || {
+        machine.with(|machine| {
+            machine.listing.with(|list| {
+                if !list.connected {
+                    return Vec::new();
+                }
+                terminal_choices(list)
+                    .map(|(terminal, name)| SidebarTerminal {
+                        address: terminal.address.clone(),
+                        name,
+                        activity: Activity::from_report(
+                            terminal.status.as_ref().map(|status| status.state.as_str()),
+                        ),
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+    });
+
+    view()
+        .role(AccessibilityRole::Group)
+        .label(move || format!("{} terminals", name.get()))
+        .flex_col()
+        .gap(px(3.0))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(4.0))
+                .items_center()
+                .child(
+                    view()
+                        .role(AccessibilityRole::Button)
+                        .label(move || name.get())
+                        .hint(move || status.get())
+                        .accessibility_state(move || AccessibilityState {
+                            expanded: Some(expanded.get()),
+                            ..Default::default()
+                        })
+                        .focusable(true)
+                        .on_press(move || {
+                            let host = machine.with_untracked(|machine| machine.host.clone());
+                            state.collapsed_hosts.update(|collapsed| {
+                                if !collapsed.remove(&host) {
+                                    collapsed.insert(host);
+                                }
+                            });
+                            state.focus_terminal();
+                        })
+                        .when(
+                            machine.with_untracked(|machine| matches!(&machine.host, Host::Ssh(_))),
+                            |heading| {
+                                heading.on_context_menu(move |event: &ContextMenuEvent| {
+                                    let host =
+                                        machine.with_untracked(|machine| machine.host.clone());
+                                    open_machine_menu(state, host, event.page_position);
+                                })
+                            },
+                        )
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h(px(28.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(7.0))
+                        .px(px(7.0))
+                        .rounded(px(6.0))
+                        .hover(|style| style.bg(color(39, 47, 59)))
+                        .focus_visible(|style| style.bg(color(59, 73, 96)))
+                        .child(
+                            view()
+                                .size(px(6.0))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(move || {
+                                    if connected.get() {
+                                        color(144, 173, 148)
+                                    } else if error.with(Option::is_some) {
+                                        color(213, 127, 140)
+                                    } else {
+                                        color(100, 110, 125)
+                                    }
+                                }),
+                        )
+                        .child(
+                            text(move || name.get())
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color(181, 192, 208)),
+                        )
+                        .child(
+                            text(move || if expanded.get() { "▾" } else { "▸" })
+                                .flex_shrink_0()
+                                .text_size(px(13.0))
+                                .text_color(color(138, 151, 170)),
+                        ),
+                )
+                .child(
+                    sidebar_button(
+                        plus_icon(),
+                        move || format!("New Terminal on {}", name.get()),
+                        move || {
+                            let host = machine.with_untracked(|machine| machine.host.clone());
+                            state.collapsed_hosts.update(|collapsed| {
+                                collapsed.remove(&host);
+                            });
+                            state.launch(host);
+                        },
+                    )
+                    .w(px(SIDEBAR_BUTTON_WIDTH))
+                    .disabled(move || state.launching.get() || !connected.get()),
+                ),
+        )
+        .child(when(expanded, move || {
+            view()
+                .flex_col()
+                .gap(px(3.0))
+                .child(each(
+                    rows,
+                    |row| row.address.clone(),
+                    move |row, _| {
+                        let target = TerminalTarget {
+                            host: machine.with_untracked(|machine| machine.host.clone()),
+                            address: row.with_untracked(|row| row.address.clone()),
+                        };
+                        terminal_row(state, target, row)
+                    },
+                ))
+                .child(when(
+                    move || !connected.get(),
+                    move || {
+                        view()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .px(px(7.0))
+                            .child(
+                                text(move || {
+                                    error.get().unwrap_or_else(|| status.get().to_owned())
+                                })
+                                .number_of_lines(2)
+                                .text_size(px(11.0))
+                                .text_color(color(158, 171, 190)),
+                            )
+                            .child(dynamic(move || {
+                                machine.with(|machine| {
+                                    state.setup.action_for(machine).map(|(label, action)| {
+                                        sidebar_button(button_text(label), label, action)
+                                            .self_start()
+                                    })
+                                })
+                            }))
+                    },
+                ))
+        }))
+}
+
+fn open_machine_menu(state: WindowState, host: Host, position: Point<Points>) {
+    if state.menu_open.get_untracked() || state.setup.editing_ssh.get_untracked() {
+        return;
+    }
+    state.menu_open.set(true);
+    let generation = state.generation.get_untracked();
+    state.setup.await_result(async move {
+        let forget = MenuItem::new("Forget Machine").on_select(move || {
+            state.setup.forget(state, &host);
+        });
+        popup_menu_at(vec![forget], position).await;
+        state.menu_open.set(false);
+        if state.generation.get_untracked() == generation {
+            state.focus_terminal();
+        }
+    });
+}
+
+#[derive(Clone, PartialEq)]
+struct SidebarTerminal {
+    address: String,
+    name: String,
+    activity: Activity,
+}
+
+fn terminal_row(
+    state: WindowState,
+    target: TerminalTarget,
+    row: ReadSignal<SidebarTerminal>,
+) -> View {
+    let activity = computed(move || row.with(|row| row.activity));
+    let selected = {
+        let target = target.clone();
+        computed(move || {
+            state
+                .selected
+                .with(|selected| selected.as_ref() == Some(&target))
+        })
+    };
+    view()
+        .role(AccessibilityRole::Button)
+        .label(move || row.with(|row| row.name.clone()))
+        .optional_hint(move || activity.get().label().map(SharedString::from))
+        .accessibility_state(move || AccessibilityState {
+            selected: selected.get(),
+            ..Default::default()
+        })
+        .focusable(true)
+        .on_press(move || state.attach(target.clone()))
+        .bg(move || {
+            if selected.get() {
+                color(50, 62, 81)
+            } else {
+                color(27, 31, 39)
+            }
+        })
+        .hover(|style| style.bg(color(44, 54, 70)))
+        .focus_visible(|style| style.bg(color(59, 73, 96)))
+        .rounded(px(7.0))
+        .flex_row()
+        .items_center()
+        .h(px(34.0))
+        .min_w(px(0.0))
+        .px(px(8.0))
+        .gap(px(6.0))
+        .child(indicator(activity))
+        .child(
+            text(move || row.with(|row| row.name.clone()))
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .text_size(px(13.0))
+                .text_color(move || {
+                    if selected.get() {
+                        color(242, 246, 253)
+                    } else {
+                        color(202, 212, 227)
+                    }
+                }),
+        )
+        .child(
+            text(move || activity.get().label().unwrap_or(""))
+                .flex_shrink_0()
+                .text_size(px(10.0))
+                .text_color(move || activity.get().color()),
+        )
+}
+
+fn sidebar_button(
+    face: impl IntoElement,
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view()
+        .role(AccessibilityRole::Button)
+        .label(label)
+        .focusable(true)
+        .on_press(on_press)
+        .h(px(26.0))
+        .px(px(6.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .hover(|style| style.bg(color(44, 54, 70)))
+        .focus_visible(|style| style.bg(color(59, 73, 96)))
+        .child(face.into_element())
+}
+
+fn button_text(label: &'static str) -> Text {
+    text(label)
+        .text_size(px(12.0))
+        .text_color(color(193, 205, 222))
+}
+
+fn plus_icon() -> View {
+    let stroke = color(224, 233, 246);
+    view()
+        .relative()
+        .size(px(10.0))
+        .pointer_events(PointerEvents::None)
+        .child(
+            view()
+                .absolute()
+                .left(px(0.0))
+                .top(px(4.0))
+                .w(px(10.0))
+                .h(px(2.0))
+                .bg(stroke),
+        )
+        .child(
+            view()
+                .absolute()
+                .left(px(4.0))
+                .top(px(0.0))
+                .w(px(2.0))
+                .h(px(10.0))
+                .bg(stroke),
+        )
+}

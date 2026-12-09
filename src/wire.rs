@@ -4,8 +4,9 @@ use std::{
     collections::VecDeque,
     env,
     fmt::Display,
-    io,
-    path::PathBuf,
+    fs, io,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
@@ -23,8 +24,23 @@ use tokio::{
 const HEADER_LEN: usize = 9;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 const MAX_HELLO: u64 = 64 * 1024;
-const MAX_SSH_DIAGNOSTICS: usize = 8 * 1024;
+const MAX_DIAGNOSTICS: usize = 8 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
+
+// Match Herdr's Unix executable lookup. Also accept its `hc` alias when only that is installed.
+const SSH_CONNECT: &str = r#"sh -c '
+p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core
+if [ -x "$p" ]; then exec "$p" connect; fi
+for p in "$(command -v hc)" "$HOME/.local/bin/hc"; do
+    [ -x "$p" ] || continue
+    case "$("$p" --version 2>/dev/null)" in
+        "hc "*) exec "$p" connect ;;
+    esac
+done
+printf "%s\n" "Herdr Core was not found on PATH or in ~/.local/bin" >&2
+exit 127
+'"#;
 
 pub const DATA: u8 = 0;
 pub const CREDIT: u8 = 1;
@@ -32,7 +48,7 @@ pub const CLOSE: u8 = 2;
 pub const RESIZE: u8 = 3;
 pub const AUTOMATIC_INPUT: u8 = 6;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Endpoint {
     Local(PathBuf),
     Ssh(String),
@@ -95,6 +111,89 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+pub async fn local_core_executable() -> Result<PathBuf, String> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let home_bin = env::home_dir().map(|home| home.join(".local/bin"));
+    for directory in env::split_paths(&path)
+        .chain(home_bin)
+        .filter(|path| path.is_absolute())
+    {
+        for name in ["herdr-core", "hc"] {
+            let executable = directory.join(name);
+            if fs::metadata(&executable)
+                .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+                && is_herdr_core(&executable).await
+            {
+                return Ok(executable);
+            }
+        }
+    }
+    Err("Herdr Core was not found on PATH or in ~/.local/bin".into())
+}
+
+async fn is_herdr_core(executable: &Path) -> bool {
+    let Ok(mut child) = Command::new(executable)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+    else {
+        return false;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        return false;
+    };
+    let checked = async { tokio::try_join!(child.wait(), bounded_output(stdout)) };
+    matches!(
+        timeout(VERSION_TIMEOUT, checked).await,
+        Ok(Ok((status, output))) if status.success() && output.starts_with(b"hc ")
+    )
+}
+
+pub async fn start_local_core(executable: &Path, socket: &Path) -> Result<(), String> {
+    let socket = std::path::absolute(socket).map_err(|error| error.to_string())?;
+    let mut child = Command::new(executable)
+        .args(["server", "start"])
+        .env("HC_SOCKET", socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("Starting Herdr Core: {error}"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("Herdr Core stderr is unavailable")?;
+    let started = async { tokio::try_join!(child.wait(), bounded_output(stderr)) };
+    let (status, diagnostics) = timeout(CONNECT_TIMEOUT, started)
+        .await
+        .map_err(|_| "Timed out waiting for Herdr Core. Reconnect to check whether it started.")?
+        .map_err(|error| format!("Starting Herdr Core: {error}"))?;
+    if status.success() {
+        return Ok(());
+    }
+    let diagnostics = String::from_utf8_lossy(&diagnostics);
+    let diagnostics = diagnostics.trim();
+    if diagnostics.is_empty() {
+        Err(format!("Herdr Core start failed ({status})"))
+    } else {
+        Err(format!("Herdr Core start failed: {diagnostics}"))
+    }
+}
+
+async fn bounded_output(mut reader: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
+    let mut output = Vec::new();
+    (&mut reader)
+        .take(MAX_DIAGNOSTICS as u64)
+        .read_to_end(&mut output)
+        .await?;
+    tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
+    Ok(output)
+}
+
 fn connect_ssh(host: &str) -> Result<Connection, String> {
     if host.is_empty()
         || host.starts_with('-')
@@ -121,8 +220,7 @@ fn connect_ssh(host: &str) -> Result<Connection, String> {
             "ForwardAgent=no",
             "--",
             host,
-            "hc",
-            "connect",
+            SSH_CONNECT,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -252,7 +350,7 @@ impl SshDiagnostics {
             let mut buf = [0; 1024];
             while let Ok(count @ 1..) = stderr.read(&mut buf).await {
                 let mut tail = tail.lock().unwrap_or_else(|error| error.into_inner());
-                let overflow = (tail.len() + count).saturating_sub(MAX_SSH_DIAGNOSTICS);
+                let overflow = (tail.len() + count).saturating_sub(MAX_DIAGNOSTICS);
                 tail.drain(..overflow);
                 tail.extend(&buf[..count]);
             }

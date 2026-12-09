@@ -1,4 +1,5 @@
 mod core;
+mod hosts;
 mod ui;
 mod wire;
 
@@ -8,12 +9,13 @@ use nsh_platform_macos::{AppOptions, AppSource, Root, run_app};
 use wire::Endpoint;
 
 fn main() -> ExitCode {
-    let endpoint = match endpoint(std::env::args_os().skip(1).collect()) {
-        Ok(Some(endpoint)) => endpoint,
-        Ok(None) => {
-            println!("{}", usage());
-            return ExitCode::SUCCESS;
-        }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
+        println!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+    let endpoint = match endpoint(&args) {
+        Ok(endpoint) => endpoint,
         Err(error) => {
             eprintln!("{error}\n{}", usage());
             return ExitCode::FAILURE;
@@ -37,10 +39,9 @@ fn main() -> ExitCode {
     result
 }
 
-fn endpoint(args: Vec<OsString>) -> Result<Option<Endpoint>, String> {
-    let endpoint = match args.as_slice() {
-        [] => Endpoint::local_default().map_err(|error| error.to_string())?,
-        [flag] if flag == "--help" || flag == "-h" => return Ok(None),
+fn endpoint(args: &[OsString]) -> Result<Option<Endpoint>, String> {
+    let endpoint = match args {
+        [] => return Ok(None),
         [flag, path] if flag == "--socket" && !path.is_empty() => Endpoint::Local(path.into()),
         [flag, host] if flag == "--ssh" => {
             let host = host.to_str().ok_or("Invalid SSH host")?;

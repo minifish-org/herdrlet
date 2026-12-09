@@ -1,12 +1,13 @@
 mod activity;
+mod connection;
+mod sidebar;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     sync::OnceLock,
     time::{Duration, Instant},
 };
 
-use nsh_base::{HandleEdge, ResizeHandleState, resize_handle};
 use nsh_core::{
     desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
     element::desktop::{
@@ -21,10 +22,11 @@ use nsh_ghostty::{
 };
 use tokio::{runtime::Handle, sync::oneshot};
 
-use self::activity::{Activity, indicator};
+use self::{connection::ConnectionSetup, sidebar::terminal_sidebar};
 
 use crate::{
-    core::{Attachment, Catalog, Grid, Listing, Terminal, ViewerCommand, ViewerEvent, start_shell},
+    core::{Attachment, Grid, Listing, Terminal, ViewerCommand, ViewerEvent, start_shell},
+    hosts::Host,
     wire::Endpoint,
 };
 
@@ -41,10 +43,16 @@ const FONT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 18.0;
 const UPDATE_PERIOD: Duration = Duration::from_millis(12);
 const GRID_TIMEOUT: Duration = Duration::from_secs(2);
-static SETTINGS: OnceLock<(Handle, Endpoint)> = OnceLock::new();
+static SETTINGS: OnceLock<(Handle, Option<Endpoint>)> = OnceLock::new();
 
-pub fn configure(runtime: Handle, endpoint: Endpoint) {
+pub fn configure(runtime: Handle, endpoint: Option<Endpoint>) {
     let _ = SETTINGS.set((runtime, endpoint));
+}
+
+fn settings() -> &'static (Handle, Option<Endpoint>) {
+    SETTINGS
+        .get()
+        .expect("configured before creating the window")
 }
 
 #[derive(Clone, Debug, PartialEq, Event)]
@@ -89,20 +97,28 @@ struct Viewer {
 }
 
 struct PendingLaunch {
+    host: Host,
     outcome: oneshot::Receiver<Result<Terminal, String>>,
     generation: u64,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct TerminalTarget {
+    host: Host,
+    address: String,
+}
+
 #[derive(Clone, Copy)]
 struct WindowState {
-    catalog: Stored<Catalog>,
+    setup: ConnectionSetup,
+    collapsed_hosts: Signal<HashSet<Host>>,
+    menu_open: Signal<bool>,
     viewer: Stored<Option<Viewer>>,
     pending_launch: Stored<Option<PendingLaunch>>,
     launching: Signal<bool>,
     terminal: ComponentRef<GhosttyTerminal>,
     terminal_generation: Stored<Option<u64>>,
-    listing: Signal<Listing>,
-    selected: Signal<Option<String>>,
+    selected: Signal<Option<TerminalTarget>>,
     screen_grid: Signal<Option<Grid>>,
     viewport: Signal<Option<Grid>>,
     cell_width: f32,
@@ -112,41 +128,83 @@ struct WindowState {
 }
 
 impl WindowState {
-    fn attach(self, address: String) {
-        if self.selected.get_untracked().as_ref() == Some(&address) {
+    fn attach(self, target: TerminalTarget) {
+        if self.selected.get_untracked().as_ref() == Some(&target) {
             self.focus_terminal();
             return;
         }
-        if !self.listing.with_untracked(|list| {
-            list.connected
-                && list
-                    .terminals
-                    .get(&address)
-                    .is_some_and(|entry| entry.available())
+        if !self.setup.machine(&target.host).is_some_and(|machine| {
+            machine.listing.with_untracked(|list| {
+                list.connected
+                    && list
+                        .terminals
+                        .get(&target.address)
+                        .is_some_and(Terminal::available)
+            })
         }) {
             self.notice.set("Select an available terminal".into());
             return;
         }
-        self.start_attachment(address);
+        self.start_attachment(target);
     }
 
-    fn start_attachment(self, address: String) {
+    fn start_attachment(self, target: TerminalTarget) {
+        let Some(endpoint) = self
+            .setup
+            .machine(&target.host)
+            .and_then(|machine| machine.endpoint)
+        else {
+            return;
+        };
         let Some(grid) = self.viewport.get_untracked() else {
             self.notice.set("Terminal view is still opening".into());
             return;
         };
         self.detach("Opening terminal…");
-        self.selected.set(Some(address.clone()));
+        self.setup.pick(target.host.clone());
+        self.collapsed_hosts.update(|hosts| {
+            hosts.remove(&target.host);
+        });
+        self.selected.set(Some(target.clone()));
         // The widget debounces layout resizes. Hold the attach grid until
         // the first paint is decoded at the requested geometry.
         self.screen_grid.set(Some(grid));
-        let (runtime, endpoint) = SETTINGS
-            .get()
-            .expect("configured before creating the window");
         self.viewer.replace(Some(Viewer {
-            attachment: Attachment::start(runtime, endpoint.clone(), address, grid),
+            attachment: Attachment::start(&settings().0, endpoint, target.address, grid),
             grid_wait: Some((grid, Instant::now() + GRID_TIMEOUT)),
         }));
+    }
+
+    fn detach_host(self, host: &Host) {
+        if self.has_selection_on(host) {
+            self.detach("Terminal connection closed");
+        }
+    }
+
+    fn forget_host(self, host: &Host) {
+        let canceled_launch = self.pending_launch.with(|pending| {
+            if pending.as_ref().is_some_and(|launch| &launch.host == host) {
+                pending.take();
+                true
+            } else {
+                false
+            }
+        });
+        if canceled_launch {
+            self.launching.set(false);
+            self.notice.set(String::new());
+        }
+        if self.has_selection_on(host) {
+            self.detach("");
+        }
+        self.collapsed_hosts.update(|hosts| {
+            hosts.remove(host);
+        });
+    }
+
+    fn has_selection_on(self, host: &Host) -> bool {
+        self.selected
+            .with_untracked(|selected| selected.as_ref().is_some_and(|target| &target.host == host))
     }
 
     fn detach(self, notice: &str) {
@@ -173,19 +231,27 @@ impl WindowState {
         }
     }
 
-    fn launch(self) {
-        if self.launching.get_untracked() || !self.listing.with_untracked(|list| list.connected) {
+    fn launch(self, host: Host) {
+        if self.launching.get_untracked() {
             return;
         }
+        let Some(endpoint) = self
+            .setup
+            .machine(&host)
+            .filter(|machine| machine.listing.with_untracked(|listing| listing.connected))
+            .and_then(|machine| machine.endpoint)
+        else {
+            self.notice
+                .set("Connect to the machine to start a terminal".into());
+            return;
+        };
         let Some(grid) = self.viewport.get_untracked() else {
             self.notice.set("Terminal view is still opening".into());
             return;
         };
-        let (runtime, endpoint) = SETTINGS
-            .get()
-            .expect("configured before creating the window");
         self.pending_launch.replace(Some(PendingLaunch {
-            outcome: start_shell(runtime, endpoint.clone(), grid),
+            host,
+            outcome: start_shell(&settings().0, endpoint, grid),
             generation: self.generation.get_untracked(),
         }));
         self.launching.set(true);
@@ -202,11 +268,11 @@ impl WindowState {
                     "The launch connection closed. Check the terminal list before retrying.".into(),
                 ),
             };
-            let generation = pending.generation;
+            let scope = (pending.host.clone(), pending.generation);
             *slot = None;
-            Some((generation, result))
+            Some((scope, result))
         });
-        let Some((generation, result)) = completed else {
+        let Some(((host, generation), result)) = completed else {
             return false;
         };
         self.launching.set(false);
@@ -214,11 +280,16 @@ impl WindowState {
             Ok(terminal)
                 if terminal.available()
                     && generation == self.generation.get_untracked()
-                    && self.listing.with_untracked(|list| list.connected) =>
+                    && self.setup.machine(&host).is_some_and(|machine| {
+                        machine.listing.with_untracked(|list| list.connected)
+                    }) =>
             {
                 // A successful run identifies this launch's terminal even if
                 // the event subscription has not published its record yet.
-                self.start_attachment(terminal.address);
+                self.start_attachment(TerminalTarget {
+                    host,
+                    address: terminal.address,
+                });
                 return true;
             }
             Ok(terminal) => self.notice.set(format!("Started {}", terminal.label())),
@@ -228,13 +299,7 @@ impl WindowState {
     }
 
     fn update(self, cx: Scope<FeedEvent>) {
-        let listing = self.catalog.with(Catalog::updated);
-        if let Some(listing) = listing {
-            if !listing.connected {
-                self.detach("");
-            }
-            self.listing.set(listing);
-        }
+        self.setup.update(self);
         if self.update_launch()
             || self.terminal_generation.get() != Some(self.generation.get_untracked())
         {
@@ -265,7 +330,9 @@ impl WindowState {
                     Ok(ViewerEvent::Attached) => {
                         self.attached.set(true);
                         self.notice.set(String::new());
-                        api.focus();
+                        if !self.setup.editing_ssh.get_untracked() {
+                            api.focus();
+                        }
                     }
                     Ok(ViewerEvent::Output(bytes)) => {
                         if first_output {
@@ -309,20 +376,9 @@ impl WindowState {
         }
     }
 
-    fn reconnect(self) {
-        self.pending_launch.replace(None);
-        self.launching.set(false);
-        self.detach("");
-        self.listing.set(Listing::default());
-        let (runtime, endpoint) = SETTINGS
-            .get()
-            .expect("configured before creating the window");
-        self.catalog
-            .replace(Catalog::start(runtime, endpoint.clone()));
-    }
-
     fn focus_terminal(self) {
-        if self.attached.get_untracked()
+        if !self.setup.editing_ssh.get_untracked()
+            && self.attached.get_untracked()
             && let Some(api) = self.terminal.api::<GhosttyTerminalApi>()
         {
             api.focus();
@@ -338,9 +394,7 @@ impl WindowState {
 
 #[component]
 fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
-    let (runtime, endpoint) = SETTINGS
-        .get()
-        .expect("configured before creating the window");
+    let setup = ConnectionSetup::new(settings().1.clone());
     let cell_width = (measure_text(
         &format_font_css(FONT, FONT_SIZE, false, false),
         "0000000000",
@@ -348,13 +402,14 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
     .0 / 10.0)
         .max(1.0);
     let state = WindowState {
-        catalog: stored(Catalog::start(runtime, endpoint.clone())),
+        setup,
+        collapsed_hosts: signal(HashSet::new()),
+        menu_open: signal(false),
         viewer: stored(None),
         pending_launch: stored(None),
         launching: signal(false),
         terminal: component_ref::<GhosttyTerminal>(),
         terminal_generation: stored(None),
-        listing: signal_with(Listing::default(), SignalEquals::Never),
         selected: signal(None),
         screen_grid: signal(None),
         viewport: signal(None),
@@ -373,12 +428,16 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         computed(move || (window_width.get() - MIN_TERMINAL_WIDTH).max(MIN_SIDEBAR_WIDTH));
     let sidebar_width =
         computed(move || preferred_sidebar_width.get().min(max_sidebar_width.get()));
-    let menu_open = signal(false);
+    let menu_open = state.menu_open;
+    let input_blocked = computed(move || menu_open.get() || setup.editing_ssh.get());
     let picker_anchor = element_ref();
     set_interval(UPDATE_PERIOD, move || state.update(cx));
 
     let open_terminals = move || open_terminal_menu(state, picker_anchor, menu_open);
     let press_sidebar_button = move || {
+        if setup.editing_ssh.get_untracked() {
+            return;
+        }
         if sidebar_fits.get_untracked() {
             prefers_sidebar_open.update(|open| *open = !*open);
             state.focus_terminal();
@@ -391,10 +450,22 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         over_focused: true,
         ..Default::default()
     };
-    on_key_with("mod+n", shortcuts, move |_| state.launch());
-    on_key_with("mod+k", shortcuts, move |_| open_terminals());
+    on_key_with("mod+n", shortcuts, move |_| {
+        if !input_blocked.get_untracked() {
+            let host = state
+                .selected
+                .get_untracked()
+                .map_or_else(|| setup.active.get_untracked(), |target| target.host);
+            state.launch(host);
+        }
+    });
+    on_key_with("mod+k", shortcuts, move |_| {
+        if !input_blocked.get_untracked() {
+            open_terminals();
+        }
+    });
     effect(move || {
-        if menu_open.get() {
+        if input_blocked.get() {
             return;
         }
         on_key_with("mod+c", shortcuts, move |_| {
@@ -426,10 +497,6 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         });
     });
 
-    let destination = match endpoint {
-        Endpoint::Local(_) => None,
-        Endpoint::Ssh(host) => Some(host.clone()),
-    };
     view()
         .relative()
         .flex_1()
@@ -447,15 +514,19 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         .child(terminal_panel(
             state,
             props.feeding,
-            menu_open,
+            input_blocked,
             sidebar_open,
-            destination,
+        ))
+        .child(when(
+            move || setup.editing_ssh.get(),
+            move || connection::panel(state),
         ))
         .child(window_header(
             sidebar_open,
             sidebar_fits,
             sidebar_width,
             picker_anchor,
+            setup.editing_ssh,
             press_sidebar_button,
         ))
 }
@@ -469,7 +540,8 @@ fn window_header(
     sidebar_fits: Memo<bool>,
     sidebar_width: Memo<f32>,
     picker_anchor: ElementRef,
-    on_press: impl Fn() + 'static,
+    editing_ssh: Signal<bool>,
+    on_press: impl Fn() + Copy + 'static,
 ) -> View {
     let stroke = color(156, 168, 187);
     view()
@@ -493,250 +565,48 @@ fn window_header(
             }
         })
         .window_drag(true)
-        .child(
-            view()
-                .element_ref(&picker_anchor)
-                .role(AccessibilityRole::Button)
-                .label(move || {
-                    if !sidebar_fits.get() {
-                        "Choose Terminal"
-                    } else if sidebar_open.get() {
-                        "Hide Sidebar"
-                    } else {
-                        "Show Sidebar"
-                    }
-                })
-                .focusable(true)
-                .window_drag(false)
-                .on_press(on_press)
-                .size(px(SIDEBAR_BUTTON_WIDTH))
-                .items_center()
-                .justify_center()
-                .rounded(px(6.0))
-                .hover(|style| style.bg(color(44, 54, 70)))
-                .focus_visible(|style| style.bg(color(59, 73, 96)))
-                .child(
-                    view()
-                        .w(px(15.0))
-                        .h(px(12.0))
-                        .rounded(px(3.0))
-                        .border(px(1.0))
-                        .border_color(stroke)
-                        .child(view().ml(px(4.0)).w(px(1.0)).h_full().bg(stroke)),
-                ),
-        )
-}
-
-#[derive(Clone, PartialEq)]
-struct SidebarTerminal {
-    address: String,
-    name: String,
-    activity: Activity,
-}
-
-fn terminal_sidebar(
-    state: WindowState,
-    width: Memo<f32>,
-    max_width: Memo<f32>,
-    preferred_width: Signal<f32>,
-) -> impl IntoElement {
-    let rows = computed(move || {
-        state.listing.with(|list| {
-            terminal_choices(list)
-                .map(|(terminal, name)| SidebarTerminal {
-                    address: terminal.address.clone(),
-                    name,
-                    activity: Activity::from_report(
-                        terminal.status.as_ref().map(|s| s.state.as_str()),
-                    ),
-                })
-                .collect::<Vec<_>>()
-        })
-    });
-    let drag_start = stored(0.0);
-    let divider_active = signal(false);
-    view()
-        .relative()
-        .w(move || px(width.get()))
-        .flex_shrink_0()
-        .flex_col()
-        .pt(title_bar_height)
-        .bg(color(27, 31, 39))
-        .border_r(px(SIDEBAR_BORDER_WIDTH))
-        .border_color(move || {
-            if divider_active.get() {
-                color(99, 119, 146)
-            } else {
-                color(45, 52, 64)
-            }
-        })
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .pl(px(15.0))
-                .pr(px(SIDEBAR_RIGHT_INSET))
-                .py(px(9.0))
-                .child(
-                    text("Terminals")
-                        .flex_1()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color(181, 192, 208)),
-                )
-                .child(
-                    view()
-                        .role(AccessibilityRole::Button)
-                        .label("New Terminal")
-                        .focusable(true)
-                        .disabled(move || {
-                            state.launching.get() || !state.listing.with(|list| list.connected)
-                        })
-                        .on_press(move || state.launch())
-                        .w(px(SIDEBAR_BUTTON_WIDTH))
-                        .h(px(26.0))
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.0))
-                        .bg(color(45, 54, 68))
-                        .hover(|style| style.bg(color(56, 68, 85)))
-                        .focus_visible(|style| style.bg(color(58, 75, 101)))
-                        .child(
-                            view()
-                                .relative()
-                                .size(px(10.0))
-                                .pointer_events(PointerEvents::None)
-                                .child(
-                                    view()
-                                        .absolute()
-                                        .left(px(0.0))
-                                        .top(px(4.0))
-                                        .w(px(10.0))
-                                        .h(px(2.0))
-                                        .bg(color(224, 233, 246)),
-                                )
-                                .child(
-                                    view()
-                                        .absolute()
-                                        .left(px(4.0))
-                                        .top(px(0.0))
-                                        .w(px(2.0))
-                                        .h(px(10.0))
-                                        .bg(color(224, 233, 246)),
-                                ),
-                        ),
-                ),
-        )
-        .child(
-            scroll().flex_1().min_h(px(0.0)).child(
-                view()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .px(px(8.0))
-                    .pb(px(8.0))
-                    .child(each(
-                        move || rows.get(),
-                        |row| row.address.clone(),
-                        move |row, _| terminal_row(state, row),
-                    )),
-            ),
-        )
         .child(when(
-            move || {
-                state
-                    .listing
-                    .with(|list| !list.connected && list.notice.is_some())
-            },
+            move || !editing_ssh.get(),
             move || {
                 view()
-                    .px(px(8.0))
-                    .pb(px(8.0))
-                    .child(reconnect_button(state))
+                    .element_ref(&picker_anchor)
+                    .role(AccessibilityRole::Button)
+                    .label(move || {
+                        if !sidebar_fits.get() {
+                            "Choose Terminal"
+                        } else if sidebar_open.get() {
+                            "Hide Sidebar"
+                        } else {
+                            "Show Sidebar"
+                        }
+                    })
+                    .focusable(true)
+                    .window_drag(false)
+                    .on_press(on_press)
+                    .size(px(SIDEBAR_BUTTON_WIDTH))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .hover(|style| style.bg(color(44, 54, 70)))
+                    .focus_visible(|style| style.bg(color(59, 73, 96)))
+                    .child(
+                        view()
+                            .w(px(15.0))
+                            .h(px(12.0))
+                            .rounded(px(3.0))
+                            .border(px(1.0))
+                            .border_color(stroke)
+                            .child(view().ml(px(4.0)).w(px(1.0)).h_full().bg(stroke)),
+                    )
             },
         ))
-        .child(
-            resize_handle()
-                .edge(HandleEdge::Trailing)
-                .accessibility_label("Resize Sidebar")
-                .on_state_change(move |status: &ResizeHandleState| {
-                    divider_active.set(*status != ResizeHandleState::Idle);
-                })
-                .on_drag_start(move || {
-                    drag_start.replace(width.get_untracked());
-                })
-                .on_drag_move(move |offset: &Points| {
-                    let max = max_width.get_untracked();
-                    preferred_width
-                        .set((drag_start.get() + offset.0).clamp(MIN_SIDEBAR_WIDTH, max));
-                })
-                .on_drag_end(move |_: &Points| state.focus_terminal()),
-        )
-}
-
-fn terminal_row(state: WindowState, row: ReadSignal<SidebarTerminal>) -> View {
-    let activity = computed(move || row.with(|row| row.activity));
-    let selected = computed(move || {
-        state.selected.with(|selected| {
-            selected
-                .as_ref()
-                .is_some_and(|id| row.with(|row| row.address == *id))
-        })
-    });
-    view()
-        .role(AccessibilityRole::Button)
-        .label(move || row.with(|row| row.name.clone()))
-        .optional_hint(move || activity.get().label().map(SharedString::from))
-        .accessibility_state(move || AccessibilityState {
-            selected: selected.get(),
-            ..Default::default()
-        })
-        .focusable(true)
-        .on_press(move || state.attach(row.with_untracked(|row| row.address.clone())))
-        .bg(move || {
-            if selected.get() {
-                color(50, 62, 81)
-            } else {
-                color(27, 31, 39)
-            }
-        })
-        .hover(|style| style.bg(color(44, 54, 70)))
-        .focus_visible(|style| style.bg(color(59, 73, 96)))
-        .rounded(px(7.0))
-        .flex_row()
-        .items_center()
-        .h(px(34.0))
-        .min_w(px(0.0))
-        .px(px(8.0))
-        .gap(px(6.0))
-        .child(indicator(activity))
-        .child(
-            text(move || row.with(|row| row.name.clone()))
-                .flex_1()
-                .min_w(px(0.0))
-                .truncate()
-                .text_size(px(13.0))
-                .text_color(move || {
-                    if selected.get() {
-                        color(242, 246, 253)
-                    } else {
-                        color(202, 212, 227)
-                    }
-                }),
-        )
-        .child(
-            text(move || activity.get().label().unwrap_or(""))
-                .flex_shrink_0()
-                .text_size(px(10.0))
-                .text_color(move || activity.get().color()),
-        )
 }
 
 fn terminal_panel(
     state: WindowState,
     feeding: Prop<bool>,
-    menu_open: Signal<bool>,
+    input_blocked: Memo<bool>,
     sidebar_open: Memo<bool>,
-    destination: Option<String>,
 ) -> impl IntoElement {
     view()
         .flex_1()
@@ -773,16 +643,14 @@ fn terminal_panel(
                                     px(LINE_HEIGHT
                                         * (f32::from(state.measured_viewport().rows) + 0.1))
                                 })
-                                .child(dynamic(move || terminal_view(state, feeding, menu_open))),
+                                .child(dynamic(move || {
+                                    terminal_view(state, feeding, input_blocked)
+                                })),
                         )
                     },
                 ))
                 .child(when(
-                    move || {
-                        state.listing.with(|list| list.connected)
-                            && state.selected.get().is_none()
-                            && !state.launching.get()
-                    },
+                    move || state.selected.get().is_none() && !state.launching.get(),
                     move || {
                         view()
                             .absolute()
@@ -793,17 +661,24 @@ fn terminal_panel(
                             .pointer_events(PointerEvents::None)
                             .child(
                                 text(move || {
-                                    state.listing.with(|list| {
-                                        if list.terminals.values().any(Terminal::available) {
-                                            if sidebar_open.get() {
-                                                "Choose a terminal"
-                                            } else {
-                                                "Press ⌘K to choose a terminal"
-                                            }
-                                        } else {
-                                            "Press ⌘N to start a shell"
-                                        }
-                                    })
+                                    if !sidebar_open.get() {
+                                        return "Press ⌘K to choose a terminal";
+                                    }
+                                    if state.setup.machines.with(|machines| {
+                                        machines.iter().any(|machine| {
+                                            machine.listing.with(|list| {
+                                                list.connected
+                                                    && list
+                                                        .terminals
+                                                        .values()
+                                                        .any(Terminal::available)
+                                            })
+                                        })
+                                    }) {
+                                        "Choose a terminal"
+                                    } else {
+                                        "Open a terminal from the sidebar"
+                                    }
                                 })
                                 .text_size(px(14.0))
                                 .text_color(color(188, 198, 211)),
@@ -813,33 +688,22 @@ fn terminal_panel(
         )
         .child(
             view().min_h(px(23.0)).flex_row().items_center().child(
-                text(move || window_status(state, destination.as_deref()))
-                    .flex_1()
-                    .text_size(px(12.0))
-                    .text_color(color(181, 192, 208)),
+                text(move || {
+                    let notice = state.notice.get();
+                    if notice.is_empty()
+                        && !sidebar_open.get()
+                        && let Some(target) = state.selected.get()
+                        && let Some(machine) = state.setup.machine(&target.host)
+                    {
+                        return machine.label();
+                    }
+                    notice
+                })
+                .flex_1()
+                .text_size(px(12.0))
+                .text_color(color(181, 192, 208)),
             ),
         )
-}
-
-fn window_status(state: WindowState, destination: Option<&str>) -> String {
-    let notice = state.notice.get();
-    state.listing.with(|listing| {
-        let mut parts = Vec::new();
-        parts.extend(destination);
-        if !listing.connected {
-            parts.push(if listing.notice.is_some() {
-                "Couldn’t connect"
-            } else {
-                "Connecting…"
-            });
-        }
-        if !notice.is_empty() {
-            parts.push(&notice);
-        } else if let Some(error) = &listing.notice {
-            parts.push(error);
-        }
-        parts.join(" · ")
-    })
 }
 
 fn terminal_choices(list: &Listing) -> impl Iterator<Item = (&Terminal, String)> {
@@ -860,7 +724,7 @@ fn terminal_choices(list: &Listing) -> impl Iterator<Item = (&Terminal, String)>
 }
 
 fn open_terminal_menu(state: WindowState, anchor: ElementRef, open: Signal<bool>) {
-    if open.get_untracked() || !state.listing.with_untracked(|list| list.connected) {
+    if open.get_untracked() || state.setup.editing_ssh.get_untracked() {
         return;
     }
     open.set(true);
@@ -870,19 +734,62 @@ fn open_terminal_menu(state: WindowState, anchor: ElementRef, open: Signal<bool>
         if let Some(location) = location.await {
             let current = state.selected.get_untracked();
             let attached = state.attached.get_untracked();
-            let mut items = state.listing.with_untracked(|list| {
-                terminal_choices(list)
-                    .map(|(terminal, label)| {
-                        let address = terminal.address.clone();
-                        MenuItem::new(label)
-                            .checked(attached && current.as_ref() == Some(&address))
-                            .on_select(move || state.attach(address.clone()))
-                    })
-                    .collect::<Vec<_>>()
-            });
-            if items.is_empty() {
-                items.push(MenuItem::new("No running terminals").disabled(true));
+            let machines = state.setup.machines.get_untracked();
+            let multiple_machines = machines.len() > 1;
+            let mut items = Vec::new();
+            for machine in machines {
+                let mut children = machine.listing.with_untracked(|list| {
+                    if !list.connected {
+                        return Vec::new();
+                    }
+                    terminal_choices(list)
+                        .map(|(terminal, name)| {
+                            let target = TerminalTarget {
+                                host: machine.host.clone(),
+                                address: terminal.address.clone(),
+                            };
+                            MenuItem::new(name)
+                                .checked(attached && current.as_ref() == Some(&target))
+                                .on_select(move || state.attach(target.clone()))
+                        })
+                        .collect::<Vec<_>>()
+                });
+                if machine.listing.with_untracked(|list| list.connected) {
+                    let host = machine.host.clone();
+                    if !children.is_empty() {
+                        children.push(MenuItem::separator());
+                    }
+                    children.push(
+                        MenuItem::new("New Terminal")
+                            .disabled(state.launching.get_untracked())
+                            .on_select(move || state.launch(host.clone())),
+                    );
+                } else if let Some((label, action)) = state.setup.action_for(&machine) {
+                    children.push(MenuItem::new(label).on_select(action));
+                } else {
+                    children.push(MenuItem::new(state.setup.status_for(&machine)).disabled(true));
+                }
+                if matches!(&machine.host, Host::Ssh(_)) {
+                    let host = machine.host.clone();
+                    children.push(MenuItem::separator());
+                    children.push(
+                        MenuItem::new("Forget Machine")
+                            .on_select(move || state.setup.forget(state, &host)),
+                    );
+                }
+                if multiple_machines {
+                    items.push(MenuItem::submenu(machine.label(), children));
+                } else {
+                    items.extend(children);
+                }
             }
+            if !items.is_empty() {
+                items.push(MenuItem::separator());
+            }
+            items.push(MenuItem::new("Connect over SSH…").on_select(move || {
+                open.set(false);
+                state.setup.edit_ssh(String::new());
+            }));
             let position = point(
                 location.page.x,
                 location.page.y + location.frame.size.height,
@@ -899,7 +806,7 @@ fn open_terminal_menu(state: WindowState, anchor: ElementRef, open: Signal<bool>
 fn terminal_view(
     state: WindowState,
     feeding: Prop<bool>,
-    menu_open: Signal<bool>,
+    input_blocked: Memo<bool>,
 ) -> impl IntoElement {
     // Each attachment gets its own native IME field. An emulator reset clears
     // Ghostty's text tracker but leaves the mounted input's old text intact.
@@ -923,7 +830,7 @@ fn terminal_view(
                 return;
             }
             let automatic = feeding.get_untracked();
-            if !automatic && menu_open.get_untracked() {
+            if !automatic && input_blocked.get_untracked() {
                 return;
             }
             let bytes = data.as_bytes();
@@ -963,22 +870,6 @@ fn pane_size(state: WindowState, horizontal: bool) -> Points {
     } else {
         px(LINE_HEIGHT * (f32::from(grid.rows) + extra))
     }
-}
-
-fn reconnect_button(state: WindowState) -> View {
-    view()
-        .role(AccessibilityRole::Button)
-        .focusable(true)
-        .on_press(move || state.reconnect())
-        .bg(color(37, 43, 54))
-        .rounded(px(5.0))
-        .px(px(9.0))
-        .py(px(5.0))
-        .child(
-            text("Reconnect")
-                .text_size(px(13.0))
-                .text_color(color(231, 237, 245)),
-        )
 }
 
 fn color(r: u8, g: u8, b: u8) -> Hsla {
