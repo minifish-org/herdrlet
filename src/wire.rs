@@ -179,7 +179,7 @@ impl Connection {
             "params": {
                 "generation": 1,
                 "framed": true,
-                "features": ["resize_notifications", "automatic_input"],
+                "features": ["automatic_input"],
             },
         });
         self.writer
@@ -210,14 +210,10 @@ impl Connection {
         if result["generation"] != 1 || result["framed"] != true {
             return Err("server does not support framed protocol generation 1".into());
         }
-        let has = |feature| {
-            result["features"].as_array().is_some_and(|features| {
-                features.iter().any(|value| value.as_str() == Some(feature))
-            })
-        };
         Ok(Features {
-            resize_notifications: has("resize_notifications"),
-            automatic_input: has("automatic_input"),
+            automatic_input: result["features"]
+                .as_array()
+                .is_some_and(|features| features.iter().any(|value| value == "automatic_input")),
         })
     }
 
@@ -278,7 +274,6 @@ impl Drop for SshDiagnostics {
 }
 
 pub struct Features {
-    pub resize_notifications: bool,
     pub automatic_input: bool,
 }
 

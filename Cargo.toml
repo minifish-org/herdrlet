@@ -7,6 +7,7 @@ license = "Apache-2.0"
 description = "A lightweight native client for Herdr Core"
 
 [dependencies]
+base64 = "0.22"
 nsh-core = "=0.7.0"
 nsh-platform-macos = { version = "=0.7.0", default-features = false }
 nsh-ghostty = { git = "https://github.com/richerfu/nsh-ghostty", rev = "f5df58f080ba6ea7e1049475663e61f06042393f", default-features = false }

@@ -21,7 +21,11 @@ cargo run --locked -- --ssh my-ssh-alias
 
 The SSH alias uses OpenSSH configuration, agent, and known hosts. The host key must already be trusted. The remote command is `hc connect` with no PTY, and `hc` must be in the remote noninteractive PATH. SSH diagnostics appear in the connection status.
 
-Open **Terminals** (⌘K) and choose a session to observe it. **Take control** explicitly lets hcview send keys and set the terminal size. **Observe**, **Detach**, switching terminals, and closing the window release control. **Reconnect** refreshes the list, then choose **Observe** or **Take control** again. Use **New** to send a command and an execution-host working directory to Herdr.
+Click **New Terminal** or press ⌘N to start a shell in the execution host’s home directory. hcview prefers zsh and uses the host’s usual shell if zsh is unavailable. Type commands and change directories in the shell as usual.
+
+Press ⌘K and choose a terminal by name. It opens ready for input, using this window’s size. Switching terminals or closing the window keeps the program running.
+
+A terminal keeps its assigned name. Otherwise its label follows the current folder for a shell, or the running program and folder for an app such as **Codex · hcview**. **Reconnect** appears if the connection fails.
 
 ## Reproduce the local demo
 
@@ -38,7 +42,7 @@ hc ls
 cargo run --locked -- --socket "$HC_SOCKET"
 ```
 
-Choose **hcview-fixture**, take control, and enter `echo before-close; echo $$`. Close the window. Run these commands from the same fixture shell.
+Choose **hcview-fixture** and enter `echo before-close; echo $$`. Close the window. Run these commands from the same fixture shell.
 
 ```sh
 hc get hcview-fixture
@@ -59,7 +63,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 
 - Cargo resolves the NSH 0.7.0 runtime with its 0.7.2 proc macro crate (commit `0c29b5e`). The Rust NSH app hosts the upstream `GhosttyTerminal` with its Canvas renderer. Using the Canvas feature set keeps the GPU and PTY features out of the app. Output enters through `write_bytes` as raw bytes.
 - Sheprd's Apache-2.0 client exposes raw attachments. Its crate manifest depends unconditionally on `sheprd-terminal`, which in turn builds `alacritty_terminal`. hcview uses a small transport for the published generation 1 protocol instead. [Sheprd client at `3f7b25d`](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-core-client/Cargo.toml), [terminal dependency](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-terminal/Cargo.toml)
-- The viewer consumes Herdr's initial ANSI paint and its subsequent raw stream in order. It requests up to 200 lines of history. In observer mode it applies each announced grid before granting credit for the subsequent output. The first paint carries reconstructed text, modes, and cursor. Core 0.1.23 forwards live Kitty Graphics bytes but its first paint does not replay images. A controlling viewer relies on its current window grid, so only one viewer should actively control the terminal when matching screen geometry matters. [Herdr protocol](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/README.md)
+- The viewer consumes Herdr's initial ANSI paint and its subsequent raw stream in order. It requests up to 200 lines of history. The first paint carries reconstructed text, modes, and cursor. Core 0.1.23 forwards live Kitty Graphics bytes but its first paint does not replay images. A controlling viewer relies on its current window grid, so only one viewer should actively control the terminal when matching screen geometry matters. [Herdr protocol](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/README.md)
 - The local path opens the existing socket directly. Herdr's macOS app connection path can perform its own login-session handover. Direct dialing avoids that lifecycle behavior. The loopback SSH test used the published `hc connect` command. [macOS connector source](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/crates/herdr-core/src/platform/macos_session.rs)
 
 ## Checks
@@ -77,19 +81,23 @@ Tested on an Apple M4 with 16 GB RAM, macOS 27.2.1, Rust 1.97.0 and `hc 0.1.23`.
 | ID | Result | Evidence |
 | --- | --- | --- |
 | A1 | PASS | `cargo build --locked` and `cargo run --locked` with the disposable `HC_SOCKET` opened a native AppKit window. |
-| A2 | PASS | Created a shell with `hc run --bg`, listed it in the window, attached, typed a `printf` command and copied `hcview-native-visible` from the Ghostty view. The same output was available through `hc read`. **New** launched a second shell in the requested host directory, and the switcher updated to its OSC 7501 `working` report. |
+| A2 | PASS | Created a shell with `hc run --bg`, listed it in the window, attached, typed a `printf` command and copied `hcview-native-visible` from the Ghostty view. The same output was available through `hc read`. One click on **New Terminal** started zsh 5.9 at the fixture host’s home and accepted input immediately. |
 | A3 | PARTIAL | Native selection, copy, paste, committed Chinese text and emoji passed. Resizing the window changed Herdr's grid from 117×30 to 99×24. The pinned Ghostty frame probe verified truecolor RGB(17,34,51), wide glyphs, cursor addressing and alternate screen. A system IME composition session and native live Kitty image display were **NOT RUN**. |
 | A4 | PARTIAL | Codex 0.174.0-alpha.17 opened its slash menu and responded to Down. Claude Code 2.1.158 responded to theme selection and advanced to login. Pi 1.6.0 opened the slash menu and responded to Down. Each used the real hc runtime and the hcview attachment worker. Model responses and tool approvals were **NOT RUN**. |
 | A5 | PASS | Window close exited hcview. The disposable terminal stayed at `t1`, PID 34806. The ticker advanced from 000060 to 000061 while closed. The reopened native view recovered the earlier marker and ticks through 000066. |
 | A6 | PASS | Reattached to the same 80×24 alternate-screen terminal after its output changed. The native view copied `recovered-alt` and placed the next byte to yield `recovered-altZ`. The reference `hc attach --observe --history 30` reproduced the hidden primary screen, alternate content and cursor at row 1, column 15 after `Z`. |
 | A7 | LOOPBACK PASS | A private OpenSSH daemon with a pinned test key and PTY disabled carried native input and output in the host's fixture directory. After close and reopen the terminal retained PID 33065. The UI surfaced host-key rejection and public-key authentication failure separately. A separate execution machine was **NOT RUN**. |
 | A8 | SHORT RUN PASS | The fixture wrote 200 lines of 99 bytes per batch with 50 ms sleeps, up to 600 batches. While it ran, native input wrote a marker and five round trips switched between two terminals. One-second post-detach RSS was 132 MiB from a 158 MiB pre-run sample. The five load samples were 19–30% CPU and 132–133 MiB RSS. The synthetic typing action took 0.81 s, including the automation's inter-key delays. Long-duration stability was **NOT RUN**. |
-| A9 | PASS | In observe mode the native input test left the remote input and grid unchanged. Detach, switch and close left the fixture live. Separate worker checks covered observer command gating, ordered resize and paint, and reconnection without replaying old input. |
-| A10 | PASS | `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` passed with five tests. |
+| A9 | PASS | Browsing the menu left the other viewer’s input and grid unchanged. Selecting a terminal set the size and enabled input. Switching and closing left the fixture live. Reconnection did not replay old input. |
+| A10 | PASS | `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` passed with six tests. |
 
-To exercise screen recovery by hand, start the shell fixture, set the client and the reference to the same grid and run a full-screen program such as `vim`. Detach hcview, advance the full-screen program from the reference client, detach the reference and observe again in hcview. For remote verification, use the SSH invocation above with a known test host and run `pwd` and `echo hello` inside a disposable shell. The remote server's own `hc connect` retains its normal daemon startup behavior.
+A native keyboard run also verified ⌘N, keyboard selection and Esc in the system terminal menu, and focus restoration on dismissal. Picker navigation kept the terminal grid stable and sent zero input bytes to the attached shell.
 
-To reproduce the short output load, take control of the disposable shell and run the following in the background. Type `echo input-through-load > /tmp/hcview-input-proof` on the fixture host, then switch back and forth between two disposable terminals while the output continues.
+A second native test browsed the menu alongside another viewer at 57×23, then selected a single terminal row and sent its first typed input exactly once. A real foreground program and directory changes updated the display name.
+
+To exercise screen recovery by hand, start the shell fixture, set the client and the reference to the same grid and run a full-screen program such as `vim`. Switch away in hcview, advance the full-screen program from the reference client, detach the reference and open the terminal again in hcview. For remote verification, use the SSH invocation above with a known test host and run `pwd` and `echo hello` inside a disposable shell. The remote server's own `hc connect` retains its normal daemon startup behavior.
+
+To reproduce the short output load, open the disposable shell for typing and run the following in the background. Type `echo input-through-load > /tmp/hcview-input-proof` on the fixture host, then switch back and forth between two disposable terminals while the output continues.
 
 ```sh
 python3 -c 'import sys,time

@@ -1,10 +1,12 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::{
     runtime::Handle,
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     time::timeout,
 };
 
@@ -22,15 +24,54 @@ pub struct Terminal {
     pub address: String,
     pub name: Option<String>,
     #[serde(default)]
-    pub title: String,
+    argv: Vec<String>,
+    #[serde(default)]
+    cwd: String,
+    foreground: Option<Foreground>,
     pub status: Option<Status>,
     state: String,
     pid: Option<u32>,
 }
 
 impl Terminal {
-    pub fn label(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.address)
+    pub fn label(&self) -> String {
+        if let Some(name) = self.name.as_deref() {
+            return name.to_owned();
+        }
+        let foreground = self
+            .foreground
+            .as_ref()
+            .and_then(|foreground| executable_name(&foreground.name));
+        let program = self
+            .status
+            .as_ref()
+            .filter(|_| !foreground.is_some_and(is_shell))
+            .and_then(|status| executable_name(&status.app))
+            .or(foreground)
+            .or_else(|| self.argv.first().and_then(|arg| executable_name(arg)));
+        let folder = self
+            .foreground
+            .as_ref()
+            .map(|foreground| foreground.cwd.as_str())
+            .filter(|cwd| !cwd.is_empty())
+            .unwrap_or(&self.cwd)
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|folder| !folder.is_empty());
+
+        let program = match program {
+            Some(program) if is_shell(program) => return folder.unwrap_or("Shell").to_owned(),
+            Some("codex") => "Codex",
+            Some("claude" | "claude-code") => "Claude Code",
+            Some("pi" | "pi-coding-agent") => "Pi",
+            Some(program) => program,
+            _ => return folder.unwrap_or("Terminal").to_owned(),
+        };
+        match folder {
+            Some(folder) => format!("{program} · {folder}"),
+            None => program.to_owned(),
+        }
     }
 
     pub fn available(&self) -> bool {
@@ -38,9 +79,30 @@ impl Terminal {
     }
 }
 
+fn executable_name(program: &str) -> Option<&str> {
+    let name = program.rsplit(['/', '\\']).next()?;
+    let name = name.strip_prefix('-').unwrap_or(name);
+    (!name.is_empty()).then_some(name)
+}
+
+fn is_shell(program: &str) -> bool {
+    matches!(
+        program,
+        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh" | "nu"
+    )
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct Foreground {
+    name: String,
+    cwd: String,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Status {
     pub state: String,
+    #[serde(default)]
+    app: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -118,15 +180,26 @@ impl Listing {
             Some("finished" | "removed") => {
                 self.terminals.remove(address);
             }
-            Some("lost" | "status" | "title") => {
+            Some("lost" | "status") => {
                 let Some(terminal) = self.terminals.get_mut(address) else {
                     return Ok(false);
                 };
-                match params["type"].as_str() {
-                    Some("lost") => terminal.pid = None,
-                    Some("status") => terminal.status = decode_value(data["status"].clone())?,
-                    _ => terminal.title = data["title"].as_str().unwrap_or_default().to_owned(),
+                if params["type"] == "lost" {
+                    terminal.pid = None;
+                    terminal.foreground = None;
+                } else {
+                    terminal.status = decode_value(data["status"].clone())?;
                 }
+            }
+            Some("foreground") => {
+                let Some(terminal) = self.terminals.get_mut(address) else {
+                    return Ok(false);
+                };
+                let foreground: Option<Foreground> = decode_value(data.clone())?;
+                if terminal.foreground == foreground {
+                    return Ok(false);
+                }
+                terminal.foreground = foreground;
             }
             _ => return Ok(false),
         }
@@ -134,14 +207,88 @@ impl Listing {
     }
 }
 
-pub struct Launch {
-    pub line: String,
-    pub cwd: String,
+pub fn start_shell(
+    runtime: &Handle,
+    endpoint: Endpoint,
+    size: Grid,
+) -> oneshot::Receiver<Result<Terminal, String>> {
+    let (mut outcome, reply) = oneshot::channel();
+    runtime.spawn(async move {
+        let result = tokio::select! {
+            () = outcome.closed() => return,
+            result = launch_shell(&endpoint, size) => result,
+        };
+        let _ = outcome.send(result);
+    });
+    reply
+}
+
+async fn launch_shell(endpoint: &Endpoint, size: Grid) -> Result<Terminal, String> {
+    let mut connection = endpoint.connect().await?;
+    connection.negotiate().await?;
+    let (home, shell) = host_defaults(&mut connection).await?;
+    let flag = if Path::new(&shell)
+        .file_name()
+        .is_some_and(|name| name == "zsh")
+    {
+        "-il"
+    } else {
+        "-i"
+    };
+    let (terminal, _) = request(
+        &mut connection,
+        2,
+        "terminal.run",
+        json!({
+            "argv": [shell, flag],
+            "cwd": home,
+            "no_parent": true,
+            "size": {"cols": size.cols, "rows": size.rows}
+        }),
+    )
+    .await?;
+    Ok(terminal)
+}
+
+#[derive(Deserialize)]
+struct ExecOutput {
+    code: Option<i32>,
+    stdout: String,
+}
+
+async fn host_defaults(connection: &mut Connection) -> Result<(String, String), String> {
+    // The core's working directory can differ from the execution user's HOME.
+    let script =
+        r#"printf '%s\0' "${HOME:?}"; command -v zsh || printf '%s\n' "${SHELL:-/bin/sh}""#;
+    let (output, _): (ExecOutput, _) = request(
+        connection,
+        1,
+        "machine.exec",
+        json!({"argv": ["/bin/sh", "-c", script], "timeout": 3}),
+    )
+    .await?;
+    let text = if output.code == Some(0) {
+        STANDARD
+            .decode(output.stdout)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    } else {
+        None
+    }
+    .ok_or("Could not read the execution host's home directory and shell")?;
+    let (home, shell) = text.split_once('\0').unwrap_or((&text, ""));
+    if !Path::new(home).is_absolute() {
+        return Err("The execution host did not return an absolute home directory".into());
+    }
+    let shell = shell.trim_end_matches('\n');
+    if !Path::new(shell).is_absolute() {
+        return Err("Could not find a shell on the execution host".into());
+    }
+    Ok((home.into(), shell.into()))
 }
 
 pub struct Catalog {
     listing: watch::Receiver<Listing>,
-    pub launch: mpsc::Sender<Launch>,
 }
 
 impl Catalog {
@@ -152,24 +299,19 @@ impl Catalog {
 
     pub fn start(runtime: &Handle, endpoint: Endpoint) -> Self {
         let (status, listing) = watch::channel(Listing::default());
-        let (launch, requests) = mpsc::channel(1);
         runtime.spawn(async move {
-            if let Err(error) = catalog_loop(&endpoint, &status, requests).await {
+            if let Err(error) = catalog_loop(&endpoint, &status).await {
                 status.send_modify(|list| {
                     list.connected = false;
                     list.notice = Some(error);
                 });
             }
         });
-        Self { listing, launch }
+        Self { listing }
     }
 }
 
-async fn catalog_loop(
-    endpoint: &Endpoint,
-    status: &watch::Sender<Listing>,
-    mut requests: mpsc::Receiver<Launch>,
-) -> Result<(), String> {
+async fn catalog_loop(endpoint: &Endpoint, status: &watch::Sender<Listing>) -> Result<(), String> {
     let result = tokio::select! {
         result = open(endpoint, "events.subscribe", json!({})) => result,
         () = status.closed() => return Ok(()),
@@ -189,30 +331,11 @@ async fn catalog_loop(
         credit(&mut connection, start.channel, early.bytes.len()).await?;
     }
     status.send_replace(listing.clone());
-    let mut launch_pending = false;
-    let mut launched_at = tokio::time::Instant::now();
 
     loop {
-        let frame = {
-            let incoming = read_frame(&mut connection.reader);
-            tokio::pin!(incoming);
-            loop {
-                tokio::select! {
-                    result = &mut incoming => break result,
-                    () = status.closed() => return Ok(()),
-                    () = tokio::time::sleep_until(launched_at + RPC_TIMEOUT), if launch_pending => {
-                        return Err("The launch reply timed out. Reconnect to check the terminal list before retrying.".into());
-                    }
-                    Some(launch) = requests.recv(), if !launch_pending => {
-                        send_rpc(
-                            &mut connection.writer, 2, "terminal.run",
-                            json!({"line":launch.line, "cwd":launch.cwd, "no_parent":true}),
-                        ).await?;
-                        launch_pending = true;
-                        launched_at = tokio::time::Instant::now();
-                    }
-                }
-            }
+        let frame = tokio::select! {
+            result = read_frame(&mut connection.reader) => result,
+            () = status.closed() => return Ok(()),
         };
         let frame = match frame {
             Ok(frame) => frame,
@@ -222,17 +345,7 @@ async fn catalog_loop(
                     .await);
             }
         };
-        if frame.channel == 0 && frame.kind == DATA {
-            let message: Value = decode(&frame.payload)?;
-            if message["id"] == 2 && launch_pending {
-                launch_pending = false;
-                listing.notice = match reply::<Terminal>(&frame.payload, 2) {
-                    Ok(terminal) => Some(format!("Started {}", terminal.label())),
-                    Err(error) => Some(error),
-                };
-                status.send_replace(listing.clone());
-            }
-        } else if frame.channel == start.channel {
+        if frame.channel == start.channel {
             match frame.kind {
                 DATA => {
                     if lines.apply(&mut listing, &frame.payload)? {
@@ -265,26 +378,6 @@ impl Grid {
         let [r0, r1] = self.rows.to_le_bytes();
         [c0, c1, r0, r1]
     }
-
-    fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let &[c0, c1, r0, r1] = bytes else {
-            return Err("Malformed Herdr resize".into());
-        };
-        let grid = Self {
-            cols: u16::from_le_bytes([c0, c1]),
-            rows: u16::from_le_bytes([r0, r1]),
-        };
-        if grid.cols == 0 || grid.rows == 0 {
-            return Err("Herdr returned an empty terminal grid".into());
-        }
-        Ok(grid)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Observe,
-    Control,
 }
 
 pub enum ViewerCommand {
@@ -296,7 +389,6 @@ pub enum ViewerCommand {
 
 pub enum ViewerEvent {
     Attached,
-    Grid(Grid),
     Output(Vec<u8>),
     Closed(String),
 }
@@ -307,19 +399,11 @@ pub struct Attachment {
 }
 
 impl Attachment {
-    pub fn start(
-        runtime: &Handle,
-        endpoint: Endpoint,
-        terminal: String,
-        grid: Grid,
-        mode: Mode,
-    ) -> Self {
+    pub fn start(runtime: &Handle, endpoint: Endpoint, terminal: String, grid: Grid) -> Self {
         let (commands, requested) = mpsc::channel(32);
         let (events, received) = mpsc::channel(8);
         runtime.spawn(async move {
-            if let Err(error) =
-                attach_loop(&endpoint, &terminal, grid, mode, &events, requested).await
-            {
+            if let Err(error) = attach_loop(&endpoint, &terminal, grid, &events, requested).await {
                 let _ = events.send(ViewerEvent::Closed(error)).await;
             }
         });
@@ -334,8 +418,6 @@ impl Attachment {
 struct Attached {
     channel: u32,
     #[serde(default)]
-    resize_notifications: bool,
-    #[serde(default)]
     automatic_input: bool,
 }
 
@@ -343,27 +425,26 @@ async fn attach_loop(
     endpoint: &Endpoint,
     terminal: &str,
     grid: Grid,
-    mode: Mode,
     events: &mpsc::Sender<ViewerEvent>,
     mut requested: mpsc::Receiver<ViewerCommand>,
 ) -> Result<(), String> {
-    let observe = mode == Mode::Observe;
-    let params = json!({"terminal":terminal, "cols":grid.cols, "rows":grid.rows,
-        "history":200, "observe":observe, "resize_notifications":observe});
+    let params = json!({
+        "terminal": terminal,
+        "cols": grid.cols,
+        "rows": grid.rows,
+        "history": 200,
+        "observe": false,
+    });
     let result = tokio::select! {
         result = open(endpoint, "terminal.attach", params) => result,
         () = events.closed() => return Ok(()),
     };
     let (mut connection, features, attached, _): (_, _, Attached, _) = result?;
-    if observe && !(features.resize_notifications && attached.resize_notifications) {
-        return Err("This Herdr path does not support ordered observer resize notifications (hc 0.1.23 or later is required).".into());
-    }
     let use_automatic_input = features.automatic_input && attached.automatic_input;
     if events.send(ViewerEvent::Attached).await.is_err() {
         return Ok(());
     }
     let channel = attached.channel;
-    let mut has_grid = !observe;
     loop {
         let frame = {
             let incoming = read_frame(&mut connection.reader);
@@ -382,13 +463,12 @@ async fn attach_loop(
                         };
                         match command {
                             ViewerCommand::Consumed(bytes) => send(&mut connection.writer, channel, CREDIT, &bytes.to_le_bytes()).await?,
-                            ViewerCommand::Resize(size) if !observe => send(&mut connection.writer, channel, RESIZE, &size.encode()).await?,
-                            ViewerCommand::Input(bytes) if !observe => send(&mut connection.writer, channel, DATA, &bytes).await?,
-                            ViewerCommand::Automatic(bytes) if !observe => {
+                            ViewerCommand::Resize(size) => send(&mut connection.writer, channel, RESIZE, &size.encode()).await?,
+                            ViewerCommand::Input(bytes) => send(&mut connection.writer, channel, DATA, &bytes).await?,
+                            ViewerCommand::Automatic(bytes) => {
                                 let kind = if use_automatic_input { AUTOMATIC_INPUT } else { DATA };
                                 send(&mut connection.writer, channel, kind, &bytes).await?;
                             }
-                            _ => {}
                         }
                     }
                 }
@@ -406,12 +486,7 @@ async fn attach_loop(
             continue;
         }
         let event = match frame.kind {
-            RESIZE if observe => {
-                has_grid = true;
-                ViewerEvent::Grid(Grid::decode(&frame.payload)?)
-            }
-            DATA if has_grid => ViewerEvent::Output(frame.payload),
-            DATA => return Err("Herdr sent observer output before the terminal grid".into()),
+            DATA => ViewerEvent::Output(frame.payload),
             CLOSE => return Err(close_reason(&frame.payload, "Terminal detached")),
             _ => continue,
         };
@@ -434,7 +509,17 @@ async fn open<T: DeserializeOwned>(
 ) -> Result<(Connection, crate::wire::Features, T, Option<EarlyEvents>), String> {
     let mut connection = endpoint.connect().await?;
     let features = connection.negotiate().await?;
-    send_rpc(&mut connection.writer, 1, method, params).await?;
+    let (response, early) = request(&mut connection, 1, method, params).await?;
+    Ok((connection, features, response, early))
+}
+
+async fn request<T: DeserializeOwned>(
+    connection: &mut Connection,
+    id: u32,
+    method: &str,
+    params: Value,
+) -> Result<(T, Option<EarlyEvents>), String> {
+    send_rpc(&mut connection.writer, id, method, params).await?;
     let mut early = None;
     let first_reply = async {
         loop {
@@ -442,7 +527,7 @@ async fn open<T: DeserializeOwned>(
                 .await
                 .map_err(|error| error.to_string())?;
             if frame.channel == 0 && frame.kind == DATA {
-                return reply(&frame.payload, 1);
+                return reply(&frame.payload, id);
             }
             if method != "events.subscribe" || frame.channel == 0 || frame.kind != DATA {
                 return Err("expected a Herdr RPC reply".into());
@@ -463,9 +548,14 @@ async fn open<T: DeserializeOwned>(
     let response = match timeout(RPC_TIMEOUT, first_reply).await {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => return Err(connection.failure(format!("{method}: {error}")).await),
+        Err(_) if method == "terminal.run" => {
+            return Err(
+                "The launch reply timed out. Check the terminal list before retrying.".into(),
+            );
+        }
         Err(_) => return Err(connection.failure(format!("{method} timed out")).await),
     };
-    Ok((connection, features, response, early))
+    Ok((response, early))
 }
 
 async fn credit(connection: &mut Connection, channel: u32, count: usize) -> Result<(), String> {
@@ -535,8 +625,7 @@ mod tests {
     #[test]
     fn final_connection_error_survives_sender_drop() {
         let (status, listing) = watch::channel(Listing::default());
-        let (launch, _) = mpsc::channel(1);
-        let mut catalog = Catalog { listing, launch };
+        let mut catalog = Catalog { listing };
         status.send_modify(|listing| listing.notice = Some("host key rejected".into()));
         drop(status);
 
@@ -580,6 +669,78 @@ mod tests {
             "working"
         );
         assert!(stream.pending.is_empty());
+    }
+
+    #[test]
+    fn foreground_job_and_directory_update_the_terminal_label() {
+        let mut listing = Listing::default();
+        let mut stream = EventLines::default();
+        let snapshot = notification(
+            "missed",
+            json!({
+                "seq":1,
+                "terminals":[{
+                    "address":"t1", "state":"live", "pid":100,
+                    "argv":["/bin/zsh"], "cwd":"/Users/example"
+                }]
+            }),
+        );
+        let foreground = |seq, data| {
+            notification(
+                "event",
+                json!({"type":"foreground", "seq":seq, "terminal":"t1", "data":data}),
+            )
+        };
+        assert!(stream.apply(&mut listing, &snapshot).unwrap());
+        assert_eq!(listing.terminals["t1"].label(), "example");
+        let shell = foreground(
+            2,
+            json!({"pid":100, "name":"zsh", "argv":["-zsh"], "cwd":"/work/hcview"}),
+        );
+        assert!(stream.apply(&mut listing, &shell).unwrap());
+        assert_eq!(listing.terminals["t1"].label(), "hcview");
+        let codex = foreground(
+            3,
+            json!({"pid":101, "name":"codex", "argv":["codex", "a prompt"], "cwd":"/work/hcview"}),
+        );
+        assert!(stream.apply(&mut listing, &codex).unwrap());
+        assert_eq!(listing.terminals["t1"].label(), "Codex · hcview");
+        let same_label = foreground(
+            4,
+            json!({"pid":102, "name":"codex", "argv":["codex", "a different prompt"], "cwd":"/work/hcview"}),
+        );
+        assert!(!stream.apply(&mut listing, &same_label).unwrap());
+        let node = foreground(5, json!({"name":"node", "cwd":"/work/hcview"}));
+        assert!(stream.apply(&mut listing, &node).unwrap());
+        let status = |seq, data| {
+            notification(
+                "event",
+                json!({"type":"status", "seq":seq, "terminal":"t1", "data":{"status":data}}),
+            )
+        };
+        assert!(
+            stream
+                .apply(
+                    &mut listing,
+                    &status(6, json!({"state":"working", "app":"pi"}))
+                )
+                .unwrap()
+        );
+        assert_eq!(listing.terminals["t1"].label(), "Pi · hcview");
+        let shell = foreground(7, json!({"name":"zsh", "cwd":"/work/hcview"}));
+        assert!(stream.apply(&mut listing, &shell).unwrap());
+        assert_eq!(listing.terminals["t1"].label(), "hcview");
+        assert!(stream.apply(&mut listing, &status(8, Value::Null)).unwrap());
+        assert!(
+            stream
+                .apply(&mut listing, &foreground(9, Value::Null))
+                .unwrap()
+        );
+        assert_eq!(listing.terminals["t1"].label(), "example");
+
+        let terminal = listing.terminals.get_mut("t1").unwrap();
+        terminal.name = Some("My project".into());
+        assert_eq!(terminal.label(), "My project");
     }
 
     #[test]
