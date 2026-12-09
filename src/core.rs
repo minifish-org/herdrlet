@@ -408,7 +408,8 @@ pub struct Attachment {
 
 impl Attachment {
     pub fn start(runtime: &Handle, endpoint: Endpoint, terminal: String, grid: Grid) -> Self {
-        let (commands, requested) = mpsc::channel(32);
+        // A TUI can deliver a burst of individual key events in a single turn.
+        let (commands, requested) = mpsc::channel(256);
         let (events, received) = mpsc::channel(8);
         runtime.spawn(async move {
             if let Err(error) = attach_loop(&endpoint, &terminal, grid, &events, requested).await {
