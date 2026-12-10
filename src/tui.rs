@@ -25,9 +25,10 @@ use ratatui_crossterm::CrosstermBackend;
 
 pub(crate) fn run() -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err(io::Error::other(
-            "hcview TUI requires an interactive terminal",
-        ));
+        return Err(io::Error::other(format!(
+            "{} TUI requires an interactive terminal",
+            crate::APP_NAME
+        )));
     }
 
     let mut options = AppOptions::default();

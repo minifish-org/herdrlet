@@ -9,6 +9,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+const CURRENT_CONFIG: &str = "herdrlet/hosts.json";
+const LEGACY_CONFIG: &str = "hcview/hosts.json";
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Host {
@@ -25,37 +28,49 @@ pub struct Hosts {
 
 impl Hosts {
     pub fn load() -> io::Result<Self> {
-        Self::read(&config_path()?)
+        Self::read(&config_root()?).map(|(saved, _)| saved)
     }
 
     pub fn remember(&mut self, host: Host) -> io::Result<()> {
-        self.save_success(&config_path()?, host, true)
+        self.save_success(&config_root()?, host, true)
     }
 
     pub fn learn(&mut self, address: String) -> io::Result<()> {
         if self.ssh.contains(&address) {
             return Ok(());
         }
-        self.save_success(&config_path()?, Host::Ssh(address), false)
+        self.save_success(&config_root()?, Host::Ssh(address), false)
     }
 
     pub fn forget(&mut self, address: &str) -> io::Result<()> {
-        self.update(&config_path()?, |saved| saved.remove(address))
+        self.update(&config_root()?, |saved| saved.remove(address))
     }
 
-    fn read(path: &Path) -> io::Result<Self> {
+    // The flag records whether the next save should materialize the legacy settings.
+    fn read(root: &Path) -> io::Result<(Self, bool)> {
+        if let Some(saved) = Self::read_file(&root.join(CURRENT_CONFIG))? {
+            return Ok((saved, false));
+        }
+        Ok(Self::read_file(&root.join(LEGACY_CONFIG))?
+            .map_or_else(|| (Self::default(), false), |saved| (saved, true)))
+    }
+
+    fn read_file(path: &Path) -> io::Result<Option<Self>> {
         match File::open(path) {
-            Ok(file) => serde_json::from_reader(io::BufReader::new(file)).map_err(io::Error::from),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Ok(file) => serde_json::from_reader(io::BufReader::new(file))
+                .map(Some)
+                .map_err(io::Error::from),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    fn save_success(&mut self, path: &Path, host: Host, select: bool) -> io::Result<()> {
-        self.update(path, |saved| saved.record(host, select))
+    fn save_success(&mut self, root: &Path, host: Host, select: bool) -> io::Result<()> {
+        self.update(root, |saved| saved.record(host, select))
     }
 
-    fn update(&mut self, path: &Path, change: impl FnOnce(&mut Self) -> bool) -> io::Result<()> {
+    fn update(&mut self, root: &Path, change: impl FnOnce(&mut Self) -> bool) -> io::Result<()> {
+        let path = root.join(CURRENT_CONFIG);
         let folder = path.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -75,20 +90,13 @@ impl Hosts {
         lock.lock()?;
 
         // Merge each edit with the latest settings, including changes from other windows.
-        let (mut saved, repair) = match Self::read(path) {
-            Ok(saved) => (saved, false),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                ) =>
-            {
-                (self.clone(), true)
-            }
+        let (mut saved, rewrite) = match Self::read(root) {
+            Ok(read) => read,
+            Err(error) if invalid_config(&error) => (self.clone(), true),
             Err(error) => return Err(error),
         };
-        if change(&mut saved) || repair {
-            saved.write(path, folder)?;
+        if change(&mut saved) || rewrite {
+            saved.write(&path, folder)?;
         }
         *self = saved;
         Ok(())
@@ -149,13 +157,19 @@ impl Hosts {
     }
 }
 
-fn config_path() -> io::Result<PathBuf> {
-    let config = env::var_os("XDG_CONFIG_HOME")
+fn invalid_config(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+    )
+}
+
+fn config_root() -> io::Result<PathBuf> {
+    env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| env::home_dir().map(|home| home.join(".config")))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "could not find settings folder"))?;
-    Ok(config.join("hcview/hosts.json"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "could not find settings folder"))
 }
 
 #[cfg(test)]
@@ -166,40 +180,76 @@ mod tests {
 
     #[test]
     fn remembers_successful_hosts_and_merges_updates() -> io::Result<()> {
-        let folder = env::temp_dir().join(format!("hcview-hosts-test-{}", std::process::id()));
+        let folder = env::temp_dir().join(format!("herdrlet-hosts-test-{}", std::process::id()));
         DirBuilder::new().mode(0o700).create(&folder)?;
         let result = (|| {
-            let path = folder.join("hcview/hosts.json");
-            let mut first = Hosts::read(&path)?;
+            let path = folder.join(CURRENT_CONFIG);
+            let mut first = Hosts::read(&folder)?.0;
             assert_eq!(first, Hosts::default());
             let mut second = first.clone();
-            first.save_success(&path, Host::Ssh("studio".into()), true)?;
-            second.save_success(&path, Host::Ssh("user@server".into()), false)?;
+            first.save_success(&folder, Host::Ssh("studio".into()), true)?;
+            second.save_success(&folder, Host::Ssh("user@server".into()), false)?;
             assert_eq!(second.last, Some(Host::Ssh("studio".into())));
-            first.save_success(&path, Host::Ssh("studio".into()), true)?;
+            first.save_success(&folder, Host::Ssh("studio".into()), true)?;
             assert_eq!(first.ssh, ["studio", "user@server"]);
             assert_eq!(first.last, Some(Host::Ssh("studio".into())));
-            first.save_success(&path, Host::Local, true)?;
+            first.save_success(&folder, Host::Local, true)?;
             assert_eq!(first.last, Some(Host::Local));
-            assert_eq!(Hosts::read(&path)?, first);
+            assert_eq!(Hosts::read(&folder)?.0, first);
             assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
 
             fs::write(&path, b"{")?;
-            assert!(Hosts::read(&path).is_err());
-            first.save_success(&path, Host::Local, true)?;
-            assert_eq!(Hosts::read(&path)?, first);
+            assert!(Hosts::read(&folder).is_err());
+            first.save_success(&folder, Host::Local, true)?;
+            assert_eq!(Hosts::read(&folder)?.0, first);
 
-            first.save_success(&path, Host::Ssh("studio".into()), true)?;
-            second.update(&path, |saved| saved.remove("studio"))?;
+            first.save_success(&folder, Host::Ssh("studio".into()), true)?;
+            second.update(&folder, |saved| saved.remove("studio"))?;
             assert_eq!(second.ssh, ["user@server"]);
             assert_eq!(second.last, None);
-            assert_eq!(Hosts::read(&path)?, second);
+            assert_eq!(Hosts::read(&folder)?.0, second);
 
-            first.save_success(&path, Host::Local, true)?;
-            first.update(&path, |saved| saved.remove("user@server"))?;
+            first.save_success(&folder, Host::Local, true)?;
+            first.update(&folder, |saved| saved.remove("user@server"))?;
             assert_eq!(first.ssh, Vec::<String>::new());
             assert_eq!(first.last, Some(Host::Local));
-            assert_eq!(Hosts::read(&path)?, first);
+            assert_eq!(Hosts::read(&folder)?.0, first);
+            Ok(())
+        })();
+        let cleanup = fs::remove_dir_all(folder);
+        result.and(cleanup)
+    }
+
+    #[test]
+    fn migrates_legacy_host_selection_on_first_save() -> io::Result<()> {
+        let folder = env::temp_dir().join(format!(
+            "herdrlet-hosts-migration-test-{}",
+            std::process::id()
+        ));
+        DirBuilder::new().mode(0o700).create(&folder)?;
+        let result = (|| {
+            let legacy = folder.join(LEGACY_CONFIG);
+            let current = folder.join(CURRENT_CONFIG);
+            let old_contents = br#"{"ssh":["studio"],"last":{"ssh":"studio"}}"#;
+            fs::create_dir(legacy.parent().unwrap())?;
+            fs::write(&legacy, old_contents)?;
+
+            let loaded = Hosts::read(&folder)?.0;
+            assert_eq!(loaded.ssh, ["studio"]);
+            assert_eq!(loaded.last, Some(Host::Ssh("studio".into())));
+            assert!(!current.exists());
+
+            let mut stale = Hosts::default();
+            stale.save_success(&folder, Host::Ssh("new-host".into()), false)?;
+            assert!(current.is_file());
+            assert_eq!(stale.ssh, ["studio", "new-host"]);
+            assert_eq!(stale.last, loaded.last);
+
+            stale.update(&folder, |saved| saved.remove("studio"))?;
+            let saved = Hosts::read(&folder)?.0;
+            assert_eq!(saved.ssh, ["new-host"]);
+            assert_eq!(saved.last, None);
+            assert_eq!(fs::read(legacy)?, old_contents);
             Ok(())
         })();
         let cleanup = fs::remove_dir_all(folder);

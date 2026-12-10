@@ -9,9 +9,8 @@ pub fn run() -> ExitCode {
     let result = run_app(
         AppSource::Rust(Root::of::<crate::ui::App>()),
         AppOptions {
-            #[cfg(target_os = "linux")]
-            app_id: "org.hcview.Client".into(),
-            title: "hcview".into(),
+            app_id: "org.minifish.herdrlet".into(),
+            title: crate::APP_NAME.into(),
             size: (920, 620),
             ..Default::default()
         },

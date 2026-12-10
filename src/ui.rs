@@ -89,7 +89,7 @@ pub fn App() -> impl IntoElement {
     attributes.title_bar = Some(bar);
     app_window()
         .id("main")
-        .title("hcview")
+        .title(crate::APP_NAME)
         .attributes(attributes)
         .default_size(Size::new(px(DEFAULT_WINDOW_WIDTH), px(652.0)))
         .on_open_change(|change: &OpenChange| {

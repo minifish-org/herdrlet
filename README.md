@@ -1,10 +1,10 @@
-# hcview
+# herdrlet
 
 A lightweight native client for Herdr Core. An independent client for macOS, Linux, and the terminal.
 
 ## Download
 
-The Apple Silicon packages target macOS 14 and newer. Unzip the app and open `hcview.app`, or extract the TUI archive and run `./hcview-tui` in your terminal. Install Herdr Core separately on the machines where you run terminals. [GitHub Releases](https://github.com/minifish-org/hcview/releases/latest)
+The Apple Silicon packages target macOS 14 and newer. Unzip the app and open `herdrlet.app`, or extract the TUI archive and run `./herdrlet-tui` in your terminal. Install Herdr Core separately on the machines where you run terminals. [GitHub Releases](https://github.com/minifish-org/herdrlet/releases/latest)
 
 ## Build and run
 
@@ -23,14 +23,14 @@ Run the TUI in an interactive terminal without GTK by selecting its Cargo featur
 cargo run --locked --no-default-features --features tui
 ```
 
-You can also build both frontends with `--features tui` and select the TUI with `hcview --tui`.
+You can also build both frontends with `--features tui` and select the TUI with `herdrlet --tui`.
 
 The sidebar groups terminals by the machine where they run.
 
 - **This Mac** or **This computer** connects directly to its Core socket. Install [Herdr Core](https://github.com/herdrdev/herdr-core#install) on that machine for local terminals. If Core is installed and the connection fails, **Start hc** runs `hc server start` for the selected socket. A running instance is reused.
 - **Connect over SSH** connects directly to Core on a Linux or macOS SSH host. Enter an OpenSSH alias or `user@host`. Set up key authentication and trust that host in OpenSSH first. Install Core on the execution host. The client starts `connect` through SSH without a PTY and looks for Herdr Core on PATH or in `~/.local/bin`.
 
-Use **+** beside **Hosts** to add an SSH machine. The app remembers successful SSH addresses and opens each saved connection directly at launch. Click a terminal to switch to it. Each group shows only terminals running on that machine. SSH credentials and host trust stay in OpenSSH. hcview saves its connection list in `~/.config/hcview/hosts.json`, or under `XDG_CONFIG_HOME` when set.
+Use **+** beside **Hosts** to add an SSH machine. The app remembers successful SSH addresses and opens each saved connection directly at launch. Click a terminal to switch to it. Each group shows only terminals running on that machine. SSH credentials and host trust stay in OpenSSH. herdrlet saves its connection list in `~/.config/herdrlet/hosts.json`, or under `XDG_CONFIG_HOME` when set. Existing saved hosts load automatically on upgrade and are written to the new path on the next save.
 
 Right-click an SSH machine and choose **Forget Machine** to remove its saved connection. Terminals on that machine keep running.
 
@@ -41,47 +41,47 @@ cargo run --locked -- --socket /path/to/core.sock
 cargo run --locked -- --ssh my-ssh-alias
 ```
 
-Click **+** beside a machine’s name to start a shell in that machine’s home directory. The new-terminal shortcut uses the open terminal’s machine, or the last selected machine when the terminal pane is empty. hcview prefers zsh and uses the host’s usual shell if zsh is unavailable.
+Click **+** beside a machine’s name to start a shell in that machine’s home directory. The new-terminal shortcut uses the open terminal’s machine, or the last selected machine when the terminal pane is empty. herdrlet prefers zsh and uses the host’s usual shell if zsh is unavailable.
 
 Choose a terminal in the sidebar. It opens ready for input, using the terminal pane’s size. Switching terminals or closing the client keeps the program running.
 
 | Action | macOS | Linux desktop | TUI |
 | --- | --- | --- | --- |
 | New terminal | ⌘N | Ctrl+Shift+N | F2 |
-| Close hcview | ⌘Q | Close the window | F10 |
+| Close herdrlet | ⌘Q | Close the window | F10 |
 
 Drag the sidebar’s right edge to adjust its width on desktop. Click the sidebar icon to hide or restore the list.
 
 At widths below 408 points the sidebar hides automatically. Click the sidebar icon to open the sidebar over the terminal, then choose a row. Widening the client restores the previous sidebar setting and width.
 
-A terminal keeps its assigned name. Otherwise its label follows the current folder for a shell, or the running program and folder for an app such as **Codex · hcview**. The sidebar shows Herdr’s reported status. Working and blocked statuses pulse at different tempos, and completion and errors highlight once. Idle terminals and terminals without a report use steady markers. The sidebar follows macOS Reduce Motion.
+A terminal keeps its assigned name. Otherwise its label follows the current folder for a shell, or the running program and folder for an app such as **Codex · herdrlet**. The sidebar shows Herdr’s reported status. Working and blocked statuses pulse at different tempos, and completion and errors highlight once. Idle terminals and terminals without a report use steady markers. The sidebar follows macOS Reduce Motion.
 
 **Reconnect** appears if the connection fails.
 
 ## Reproduce the local demo
 
-Run these commands in a terminal using a temporary core. Leave the fixture shell running between both launches of hcview.
+Run these commands in a terminal using a temporary core. Leave the fixture shell running between both launches of herdrlet.
 
 ```sh
 fixture=$(mktemp -d /tmp/hcv.XXXXXX)
-export HC_SESSION=hcview-demo HC_SOCKET="$fixture/hc.sock"
+export HC_SESSION=herdrlet-demo HC_SOCKET="$fixture/hc.sock"
 export XDG_RUNTIME_DIR="$fixture/runtime" XDG_STATE_HOME="$fixture/state" XDG_CONFIG_HOME="$fixture/config"
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"
 
-hc run --bg --name hcview-fixture --no-parent -- /bin/sh -i
+hc run --bg --name herdrlet-fixture --no-parent -- /bin/sh -i
 hc ls
 cargo run --locked -- --socket "$HC_SOCKET"
 ```
 
-Choose **hcview-fixture** and enter `echo before-close; echo $$`. Close the window. Run these commands from the same fixture shell.
+Choose **herdrlet-fixture** and enter `echo before-close; echo $$`. Close the window. Run these commands from the same fixture shell.
 
 ```sh
-hc get hcview-fixture
-hc send hcview-fixture 'echo while-detached; echo $$'
+hc get herdrlet-fixture
+hc send herdrlet-fixture 'echo while-detached; echo $$'
 cargo run --locked -- --socket "$HC_SOCKET"
 ```
 
-Choose the same fixture and check the disconnected output and unchanged PID. To compare with the reference client, use `hc attach --observe hcview-fixture` at the same grid. Stop the disposable core using `hc server stop` in the same shell when finished.
+Choose the same fixture and check the disconnected output and unchanged PID. To compare with the reference client, use `hc attach --observe herdrlet-fixture` at the same grid. Stop the disposable core using `hc server stop` in the same shell when finished.
 
 ## Integration
 
@@ -93,7 +93,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
 
 - Cargo resolves the NSH 0.7.0 runtime with its 0.7.2 proc macro crate (commit `0c29b5e`). The desktop uses the upstream `GhosttyTerminal` with its Canvas renderer. The TUI uses the same libghostty-vt through `nsh-ghostty`'s provider with NSH's cell-based terminal view. The desktop widget's hidden input field and Canvas background did not work in the pinned TUI backend. Both paths feed raw bytes through `write_bytes`, with no local terminal process.
-- Sheprd's Apache-2.0 client exposes raw attachments. Its crate manifest depends unconditionally on `sheprd-terminal`, which in turn builds `alacritty_terminal`. hcview uses a small transport for the published generation 1 protocol instead. [Sheprd client at `3f7b25d`](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-core-client/Cargo.toml), [terminal dependency](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-terminal/Cargo.toml)
+- Sheprd's Apache-2.0 client exposes raw attachments. Its crate manifest depends unconditionally on `sheprd-terminal`, which in turn builds `alacritty_terminal`. herdrlet uses a small transport for the published generation 1 protocol instead. [Sheprd client at `3f7b25d`](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-core-client/Cargo.toml), [terminal dependency](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-terminal/Cargo.toml)
 - The viewer consumes Herdr's initial ANSI paint and its subsequent raw stream in order. It requests up to 200 lines of history. The first paint carries reconstructed text, modes, and cursor. Core 0.1.23 forwards live Kitty Graphics bytes but its first paint does not replay images. A controlling viewer relies on its current window grid, so only one viewer should actively control the terminal when matching screen geometry matters. [Herdr protocol](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/README.md)
 - The local path opens the existing socket directly. Herdr's macOS app connection path can perform its own login-session handover. Direct dialing avoids that lifecycle behavior. The loopback SSH test used the published `hc connect` command. [macOS connector source](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/crates/herdr-core/src/platform/macos_session.rs)
 
@@ -130,10 +130,10 @@ Tested on an Apple M4 with 16 GB RAM, macOS 27.2.1, Rust 1.97.0 and `hc 0.1.23`.
 | ID | Result | Evidence |
 | --- | --- | --- |
 | A1 | PASS | `cargo build --locked` and `cargo run --locked` with the disposable `HC_SOCKET` opened a native AppKit window. On a fresh socket, **This Mac** offered **Start hc**. That button started the disposable Core, and closing the window left it running. |
-| A2 | PASS | Created a shell with `hc run --bg`, listed it in the window, attached, typed a `printf` command and copied `hcview-native-visible` from the Ghostty view. The same output was available through `hc read`. Clicking a sidebar row focused that terminal for input, and ⌘N started zsh 5.9 in the fixture home. |
+| A2 | PASS | Created a shell with `hc run --bg`, listed it in the window, attached, typed a `printf` command and copied a known marker from the Ghostty view. The same output was available through `hc read`. Clicking a sidebar row focused that terminal for input, and ⌘N started zsh 5.9 in the fixture home. |
 | A3 | PARTIAL | Native selection, copy, paste, committed Chinese text and emoji passed. Resizing the window changed Herdr's grid from 117×30 to 99×24. The pinned Ghostty frame probe verified truecolor RGB(17,34,51), wide glyphs, cursor addressing and alternate screen. A system IME composition session and native live Kitty image display were **NOT RUN**. |
-| A4 | PARTIAL | Codex 0.174.0-alpha.17 opened its slash menu and responded to Down. Claude Code 2.1.158 responded to theme selection and advanced to login. Pi 1.6.0 opened the slash menu and responded to Down. Each used the real hc runtime and the hcview attachment worker. Model responses and tool approvals were **NOT RUN**. |
-| A5 | PASS | Window close exited hcview. The disposable terminal stayed at `t1`, PID 34806. The ticker advanced from 000060 to 000061 while closed. The reopened native view recovered the earlier marker and ticks through 000066. |
+| A4 | PARTIAL | Codex 0.174.0-alpha.17 opened its slash menu and responded to Down. Claude Code 2.1.158 responded to theme selection and advanced to login. Pi 1.6.0 opened the slash menu and responded to Down. Each used the real hc runtime and the herdrlet attachment worker. Model responses and tool approvals were **NOT RUN**. |
+| A5 | PASS | Window close exited herdrlet. The disposable terminal stayed at `t1`, PID 34806. The ticker advanced from 000060 to 000061 while closed. The reopened native view recovered the earlier marker and ticks through 000066. |
 | A6 | PASS | Reattached to the same 80×24 alternate-screen terminal after its output changed. The native view copied `recovered-alt` and placed the next byte to yield `recovered-altZ`. The reference `hc attach --observe --history 30` reproduced the hidden primary screen, alternate content and cursor at row 1, column 15 after `Z`. |
 | A7 | PASS | First launch connected directly to a separate Linux host over SSH with Core 0.1.22. The disposable terminal returned the remote hostname and `/tmp`, kept running while the window was closed, and accepted more input on the same PID after the app restored its saved target. Loopback tests also verified switching between saved local and SSH targets, host-key rejection, and authentication failure. |
 | A8 | SHORT RUN PASS | The fixture wrote 200 lines of 99 bytes per batch with 50 ms sleeps, up to 600 batches. While it ran, native input wrote a marker and five round trips switched between two terminals. One-second post-detach RSS was 132 MiB from a 158 MiB pre-run sample. The five load samples were 19–30% CPU and 132–133 MiB RSS. The synthetic typing action took 0.81 s, including the automation's inter-key delays. Long-duration stability was **NOT RUN**. |
@@ -142,13 +142,13 @@ Tested on an Apple M4 with 16 GB RAM, macOS 27.2.1, Rust 1.97.0 and `hc 0.1.23`.
 
 In the sidebar test, real OSC 7501 updates showed all five reported states and cleared the label when the report was removed. macOS accessibility exposed each state. Frame samples showed a moving Working marker and a still Idle marker. Closing the window preserved all three fixture processes.
 
-The grouped sidebar test opened a local Core and an independent SSH Core at once. Both had a terminal with the same name and ID. Switching between them delivered input to the selected Core. Each group’s **+** opened a shell in that host’s home. Closing and reopening hcview restored both groups and preserved all six terminal processes.
+The grouped sidebar test opened a local Core and an independent SSH Core at once. Both had a terminal with the same name and ID. Switching between them delivered input to the selected Core. Each group’s **+** opened a shell in that host’s home. Closing and reopening herdrlet restored both groups and preserved all six terminal processes.
 
 A native test selected a terminal row and sent its first typed input exactly once. A real foreground program and directory changes updated the display name.
 
-To exercise screen recovery by hand, start the shell fixture, set the client and the reference to the same grid and run a full-screen program such as `vim`. Switch away in hcview, advance the full-screen program from the reference client, detach the reference and open the terminal again in hcview. For remote verification, use the SSH invocation above with a known test host and run `pwd` and `echo hello` inside a disposable shell. The remote server's own `hc connect` retains its normal daemon startup behavior.
+To exercise screen recovery by hand, start the shell fixture, set the client and the reference to the same grid and run a full-screen program such as `vim`. Switch away in herdrlet, advance the full-screen program from the reference client, detach the reference and open the terminal again in herdrlet. For remote verification, use the SSH invocation above with a known test host and run `pwd` and `echo hello` inside a disposable shell. The remote server's own `hc connect` retains its normal daemon startup behavior.
 
-To reproduce the short output load, open the disposable shell for typing and run the following in the background. Type `echo input-through-load > /tmp/hcview-input-proof` on the fixture host, then switch back and forth between two disposable terminals while the output continues.
+To reproduce the short output load, open the disposable shell for typing and run the following in the background. Type `echo input-through-load > /tmp/herdrlet-input-proof` on the fixture host, then switch back and forth between two disposable terminals while the output continues.
 
 ```sh
 python3 -c 'import sys,time

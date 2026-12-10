@@ -1,8 +1,8 @@
-# AGENTS.md — hcview
+# AGENTS.md — herdrlet
 
 ## Mission
 
-Build **hcview**, an independent, lightweight, native client for Herdr Core (`hc`). Preserve the terminal-first experience of Herdr while using a cross-platform Rust UI stack. A user should be able to start a coding agent on a machine, leave the client, and attach again from another device without interrupting the agent.
+Build **herdrlet**, an independent, lightweight, native client for Herdr Core (`hc`). Preserve the terminal-first experience of Herdr while using a cross-platform Rust UI stack. A user should be able to start a coding agent on a machine, leave the client, and attach again from another device without interrupting the agent.
 
 Product tagline: **A lightweight native client for Herdr Core.**
 
@@ -16,7 +16,7 @@ The first deliverable is a working macOS proof of concept, not a complete produc
 - Prefer reusing `sheprd-core-client` and any strictly necessary non-GPUI dependencies, subject to actual API, licensing and integration checks. Do not import Sheprd's application UI or terminal emulator.
 - Do not build an agent harness, chat/transcript UI, IDE, file browser, Git UI, worktree manager, separate workspace/space manager, or auxiliary terminal panel. Do not introduce a three-column layout.
 - Run actual agent CLIs through hc. Do not reimplement Codex, Claude Code, Pi, or their session formats, permissions or tool protocols.
-- Closing or detaching hcview must not stop an hc terminal or agent. Destructive actions require explicit user intent.
+- Closing or detaching herdrlet must not stop an hc terminal or agent. Destructive actions require explicit user intent.
 - Keep the client independent and unaffiliated; do not imply official Herdr endorsement.
 
 ## Read the upstream sources first
@@ -60,7 +60,7 @@ macOS / Linux desktop or TUI (NSH)         future: iOS / Android
             persistent terminals / coding agents / files
 ```
 
-The execution host owns processes, PTYs, terminal identities and reported agent status. hcview owns presentation state and its connection; client-local terminal emulation is a view of the attached stream, not a replacement runtime. Core and client may run on the same machine or on separate machines. Remote agents and their working directories stay on the execution host. Do not create a new server or web gateway for the PoC.
+The execution host owns processes, PTYs, terminal identities and reported agent status. herdrlet owns presentation state and its connection; client-local terminal emulation is a view of the attached stream, not a replacement runtime. Core and client may run on the same machine or on separate machines. Remote agents and their working directories stay on the execution host. Do not create a new server or web gateway for the PoC.
 
 Keep one application crate initially. Suggested modules (adjust names to fit actual upstream APIs):
 
@@ -116,10 +116,10 @@ Use a dedicated disposable hc session/terminal or an explicitly selected test ho
 | ID | Required behavior | Acceptance evidence |
 | --- | --- | --- |
 | A1 | Real macOS build | `cargo build --locked` succeeds; `cargo run --locked` launches the native window. Document any platform prerequisites. |
-| A2 | Real local hc | Create a disposable terminal via documented hc commands, list it in hcview, attach, run a command and observe expected output. No duplicate local PTY. |
+| A2 | Real local hc | Create a disposable terminal via documented hc commands, list it in herdrlet, attach, run a command and observe expected output. No duplicate local PTY. |
 | A3 | Terminal fidelity | Test ANSI colors, cursor motion, alternate screen (e.g. `vim`/`less`), resize, wide Unicode, Chinese input, emoji, clipboard and selection. Compare behavior with `hc attach` under the same terminal geometry. Record unsupported features separately, including Kitty graphics. |
 | A4 | Real coding agents | Launch or attach to installed Codex, Claude Code and Pi sessions and exercise interactive input, streaming output, and a normal approval/selection flow where applicable. Report each separately; never run unsafe commands or require paid calls merely to pass. |
-| A5 | Persistence | Start a disposable long-lived process on hc, record terminal ID and a monotonic output marker, close hcview, confirm via hc that the process continues, reopen and attach to the same ID. No process restart or duplicate terminal. |
+| A5 | Persistence | Start a disposable long-lived process on hc, record terminal ID and a monotonic output marker, close herdrlet, confirm via hc that the process continues, reopen and attach to the same ID. No process restart or duplicate terminal. |
 | A6 | Screen recovery | Attach to a populated screen and an alternate-screen program, disconnect, let output change, reconnect. Confirm current screen, cursor, and subsequent output match the reference client within the protocol's documented guarantees. |
 | A7 | Remote | With an explicitly configured SSH test host, attach to a remote hc terminal, send input and verify output and host-local working directory. Disconnect/reconnect without stopping the process. Verify bad host/authentication failures are surfaced. |
 | A8 | Responsiveness | Run a reproducible high-output fixture while typing and switching terminals. UI remains responsive; queues are bounded and no permanent growth occurs after repeated attach/detach. Record hardware, workload, latency, CPU and memory if measurable; no fabricated FPS or performance claims. |

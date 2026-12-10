@@ -7,12 +7,14 @@ mod tui;
 mod ui;
 mod wire;
 
-use std::{ffi::OsString, process::ExitCode};
+use std::{ffi::OsString, path::Path, process::ExitCode};
 
 use wire::Endpoint;
 
+const APP_NAME: &str = env!("CARGO_PKG_NAME");
+
 #[cfg(not(any(feature = "desktop", feature = "tui")))]
-compile_error!("Enable the desktop or tui feature to build hcview.");
+compile_error!("Enable the desktop or tui feature to build herdrlet.");
 
 #[derive(Clone, Copy)]
 enum Frontend {
@@ -49,7 +51,13 @@ impl Frontend {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args = std::env::args_os();
+    let executable = args.next().unwrap_or_else(|| APP_NAME.into());
+    let name = Path::new(&executable)
+        .file_name()
+        .unwrap_or(&executable)
+        .to_string_lossy();
+    let args: Vec<_> = args.collect();
     let (frontend, args) = match args.as_slice() {
         #[cfg(feature = "tui")]
         [flag, rest @ ..] if flag == "--tui" => (Frontend::Tui, rest),
@@ -59,13 +67,13 @@ fn main() -> ExitCode {
         args => (Frontend::Tui, args),
     };
     if matches!(args, [flag] if flag == "--help" || flag == "-h") {
-        println!("{}", usage());
+        println!("{}", usage(&name));
         return ExitCode::SUCCESS;
     }
     let endpoint = match endpoint(args) {
         Ok(endpoint) => endpoint,
         Err(error) => {
-            eprintln!("{error}\n{}", usage());
+            eprintln!("{error}\n{}", usage(&name));
             return ExitCode::FAILURE;
         }
     };
@@ -93,13 +101,11 @@ fn endpoint(args: &[OsString]) -> Result<Option<Endpoint>, String> {
     Ok(Some(endpoint))
 }
 
-fn usage() -> &'static str {
-    #[cfg(feature = "tui")]
-    {
-        "Usage: hcview [--tui] [--socket PATH | --ssh [USER@]HOST]"
-    }
-    #[cfg(not(feature = "tui"))]
-    {
-        "Usage: hcview [--socket PATH | --ssh [USER@]HOST]"
-    }
+fn usage(name: &str) -> String {
+    let tui = if cfg!(feature = "tui") {
+        " [--tui]"
+    } else {
+        ""
+    };
+    format!("Usage: {name}{tui} [--socket PATH | --ssh [USER@]HOST]")
 }

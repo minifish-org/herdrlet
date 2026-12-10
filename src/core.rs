@@ -702,22 +702,22 @@ mod tests {
         assert_eq!(listing.terminals["t1"].label(), "example");
         let shell = foreground(
             2,
-            json!({"pid":100, "name":"zsh", "argv":["-zsh"], "cwd":"/work/hcview"}),
+            json!({"pid":100, "name":"zsh", "argv":["-zsh"], "cwd":"/work/herdrlet"}),
         );
         assert!(listing.apply(&shell).unwrap());
-        assert_eq!(listing.terminals["t1"].label(), "hcview");
+        assert_eq!(listing.terminals["t1"].label(), "herdrlet");
         let codex = foreground(
             3,
-            json!({"pid":101, "name":"codex", "argv":["codex", "a prompt"], "cwd":"/work/hcview"}),
+            json!({"pid":101, "name":"codex", "argv":["codex", "a prompt"], "cwd":"/work/herdrlet"}),
         );
         assert!(listing.apply(&codex).unwrap());
-        assert_eq!(listing.terminals["t1"].label(), "Codex · hcview");
+        assert_eq!(listing.terminals["t1"].label(), "Codex · herdrlet");
         let same_label = foreground(
             4,
-            json!({"pid":102, "name":"codex", "argv":["codex", "a different prompt"], "cwd":"/work/hcview"}),
+            json!({"pid":102, "name":"codex", "argv":["codex", "a different prompt"], "cwd":"/work/herdrlet"}),
         );
         assert!(!listing.apply(&same_label).unwrap());
-        let node = foreground(5, json!({"name":"node", "cwd":"/work/hcview"}));
+        let node = foreground(5, json!({"name":"node", "cwd":"/work/herdrlet"}));
         assert!(listing.apply(&node).unwrap());
         let status = |seq, data| {
             notification(
@@ -730,10 +730,10 @@ mod tests {
                 .apply(&status(6, json!({"state":"working", "app":"pi"})))
                 .unwrap()
         );
-        assert_eq!(listing.terminals["t1"].label(), "Pi · hcview");
-        let shell = foreground(7, json!({"name":"zsh", "cwd":"/work/hcview"}));
+        assert_eq!(listing.terminals["t1"].label(), "Pi · herdrlet");
+        let shell = foreground(7, json!({"name":"zsh", "cwd":"/work/herdrlet"}));
         assert!(listing.apply(&shell).unwrap());
-        assert_eq!(listing.terminals["t1"].label(), "hcview");
+        assert_eq!(listing.terminals["t1"].label(), "herdrlet");
         assert!(listing.apply(&status(8, Value::Null)).unwrap());
         assert!(listing.apply(&foreground(9, Value::Null)).unwrap());
         assert_eq!(listing.terminals["t1"].label(), "example");
