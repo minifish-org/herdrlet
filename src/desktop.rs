@@ -11,6 +11,12 @@ pub fn run() -> ExitCode {
         AppOptions {
             app_id: "org.minifish.herdrlet".into(),
             title: crate::APP_NAME.into(),
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            icon: {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("assets/herdrlet-icon.icns");
+                path.is_file().then_some(path)
+            },
             size: (920, 620),
             ..Default::default()
         },

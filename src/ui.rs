@@ -568,10 +568,7 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
             if let Some(api) = state.terminal.api::<GhosttyTerminalApi>() {
                 let selection = api.selection_text();
                 if !selection.is_empty() {
-                    let write = set_clipboard(selection);
-                    spawn(async move {
-                        write.await;
-                    });
+                    drop(set_clipboard(selection));
                 }
             }
         });

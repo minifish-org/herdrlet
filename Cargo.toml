@@ -30,3 +30,6 @@ nsh-platform-macos = { version = "=0.7.0", default-features = false, optional = 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 nsh-platform-linux = { version = "=0.7.0", default-features = false, optional = true }
+
+[patch."https://github.com/richerfu/nsh-ghostty"]
+nsh-ghostty = { path = "vendor/nsh-ghostty" }

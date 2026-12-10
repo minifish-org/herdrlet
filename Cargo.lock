@@ -2063,7 +2063,6 @@ dependencies = [
 [[package]]
 name = "nsh-ghostty"
 version = "0.1.0"
-source = "git+https://github.com/richerfu/nsh-ghostty?rev=f5df58f080ba6ea7e1049475663e61f06042393f#f5df58f080ba6ea7e1049475663e61f06042393f"
 dependencies = [
  "ghostty-vt",
  "nsh-base",

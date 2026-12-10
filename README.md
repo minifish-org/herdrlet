@@ -17,6 +17,8 @@ cargo build --locked
 cargo run --locked
 ```
 
+For macOS app bundles, copy `assets/herdrlet-icon.icns` into `Contents/Resources/` and set `CFBundleIconFile` to `herdrlet-icon.icns`.
+
 Run the TUI in an interactive terminal without GTK by selecting its Cargo feature.
 
 ```sh
@@ -44,6 +46,8 @@ cargo run --locked -- --ssh my-ssh-alias
 Click **+** beside a machine’s name to start a shell in that machine’s home directory. The new-terminal shortcut uses the open terminal’s machine, or the last selected machine when the terminal pane is empty. herdrlet prefers zsh and uses the host’s usual shell if zsh is unavailable.
 
 Choose a terminal in the sidebar. It opens ready for input, using the terminal pane’s size. Switching terminals or closing the client keeps the program running.
+
+On macOS, drag to select terminal text, then press ⌘C. Hold Shift while dragging when the terminal program handles the mouse itself.
 
 | Action | macOS | Linux desktop | TUI |
 | --- | --- | --- | --- |
@@ -93,6 +97,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
 
 - Cargo resolves the NSH 0.7.0 runtime with its 0.7.2 proc macro crate (commit `0c29b5e`). The desktop uses the upstream `GhosttyTerminal` with its Canvas renderer. The TUI uses the same libghostty-vt through `nsh-ghostty`'s provider with NSH's cell-based terminal view. The desktop widget's hidden input field and Canvas background did not work in the pinned TUI backend. Both paths feed raw bytes through `write_bytes`, with no local terminal process.
+- The pinned `nsh-ghostty` Rust sources are vendored with a macOS pointer fix. NSH can cancel a click while the mouse is moving. The terminal now finishes its drag on mouse release or pointer cancellation.
 - Sheprd's Apache-2.0 client exposes raw attachments. Its crate manifest depends unconditionally on `sheprd-terminal`, which in turn builds `alacritty_terminal`. herdrlet uses a small transport for the published generation 1 protocol instead. [Sheprd client at `3f7b25d`](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-core-client/Cargo.toml), [terminal dependency](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-terminal/Cargo.toml)
 - The viewer consumes Herdr's initial ANSI paint and its subsequent raw stream in order. It requests up to 200 lines of history. The first paint carries reconstructed text, modes, and cursor. Core 0.1.23 forwards live Kitty Graphics bytes but its first paint does not replay images. A controlling viewer relies on its current window grid, so only one viewer should actively control the terminal when matching screen geometry matters. [Herdr protocol](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/README.md)
 - The local path opens the existing socket directly. Herdr's macOS app connection path can perform its own login-session handover. Direct dialing avoids that lifecycle behavior. The loopback SSH test used the published `hc connect` command. [macOS connector source](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/crates/herdr-core/src/platform/macos_session.rs)
