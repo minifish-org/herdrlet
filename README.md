@@ -62,6 +62,37 @@ A terminal keeps its assigned name. Otherwise its label follows the current fold
 
 **Reconnect** appears if the connection fails.
 
+## iPhone and iPad
+
+The iOS app connects directly to machines running Herdr Core over SSH. Install Core on the SSH host. The phone uses a full-screen terminal. A wide iPad window places the machine list beside it. The terminal keeps Esc, Tab, Ctrl+C, and the arrow keys at the bottom, above the software keyboard when it opens.
+
+1. Tap **+** in **Hosts** and enter `user@host` or `user@host:port`.
+2. Tap **Copy SSH Key** and add that public key to `~/.ssh/authorized_keys` for the account on the host. Each iPhone or iPad keeps its own private key in its device Keychain.
+3. Tap **Connect** and compare the displayed fingerprint with the host's SSH fingerprint before trusting it. The app rejects later changes to the trusted key. The device must be able to reach the host. Allow Local Network access when iOS asks for permission to connect to a LAN address.
+4. Tap a terminal to attach. When returning from the background, herdrlet reconnects to the terminal that was open. The remote process keeps running during the gap. A fresh app launch restores the saved machines.
+
+### Build the iOS app
+
+Use an Apple Silicon Mac with full Xcode, the iOS platform and a simulator runtime installed, and `rustup`. The build targets iOS and iPadOS 15 or later.
+
+```sh
+rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+app=$(sh ios/package.sh simulator)
+xcrun simctl install booted "$app"
+xcrun simctl launch booted org.minifish.herdrlet
+```
+
+Boot an iPhone simulator, then an iPad simulator, and run the install and launch commands for each. For a registered device, use an Apple signing identity and a development provisioning profile covering `org.minifish.herdrlet`.
+
+```sh
+app=$(sh ios/package.sh device 'Apple Development: Your Name (TEAMID)' app.mobileprovision)
+xcrun devicectl device install app --device '<device identifier>' "$app"
+```
+
+Verify with a disposable terminal on an SSH host. Attach, run `echo $$`, put the app in the background, write a marker to the terminal from the host, then reopen the app. Check that the marker is visible and the PID matches. On iPhone, check typing and scrolling with the software keyboard. On iPad, check an external keyboard and resize the app between compact and wide layouts.
+
+The embedded SSH client passed a live OpenSSH/Herdr Core 0.1.23 fixture on macOS. The test exercised host key verification, rejected authentication, real input/output, separate stderr, and reattachment to the same terminal and PID. The ARM64 device and simulator release builds passed with Xcode 27.2 and iOS SDK 27.2. The simulator app launched and rendered its initial screen on an iPhone 18 Pro and an 11-inch iPad Pro (M5) using runtime 27.2 (24B8117). A separate iPhone simulator test using the app's SSH transport confirmed that Keychain retained the device key across launches, host key verification worked, and the client authenticated over OpenSSH and negotiated Herdr Core 0.1.23. Interactive SSH onboarding and physical-device installation are **NOT RUN**.
+
 ## Reproduce the local demo
 
 Run these commands in a terminal using a temporary core. Leave the fixture shell running between both launches of herdrlet.
@@ -91,13 +122,14 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 
 | Upstream | Pin | License |
 | --- | --- | --- |
-| NSH Rust APIs, AppKit, GTK, and ratatui backends | [0.7.0, `3f8ecd8`](https://github.com/longbridge/nsh/tree/3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359) | Apache-2.0 |
+| NSH Rust APIs, AppKit, UIKit, GTK, and ratatui backends | [0.7.0, `3f8ecd8`](https://github.com/longbridge/nsh/tree/3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359) | Apache-2.0 |
 | nsh-ghostty | [`f5df58f`](https://github.com/richerfu/nsh-ghostty/tree/f5df58f080ba6ea7e1049475663e61f06042393f) | Apache-2.0 |
 | libghostty-vt | [1.0.1, `108cacb`](https://github.com/ghostty-org/ghostty/tree/108cacb17ed8990840cd14abfce43d8ed8503ca1) via the `ghostty-vt` and `ghostty-vt-sys` 0.9.0 Rust bindings | MIT upstream, Apache-2.0 bindings |
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
+| Mobile SSH and Keychain | [russh 0.66.1](https://github.com/Eugeny/russh/tree/v0.66.1) with ring, [security-framework 3.7.0](https://docs.rs/security-framework/3.7.0/security_framework/) | Apache-2.0 (russh), MIT or Apache-2.0 (security-framework) |
 
 - Cargo resolves the NSH 0.7.0 runtime with its 0.7.2 proc macro crate (commit `0c29b5e`). The desktop uses the upstream `GhosttyTerminal` with its Canvas renderer. The TUI uses the same libghostty-vt through `nsh-ghostty`'s provider with NSH's cell-based terminal view. The desktop widget's hidden input field and Canvas background did not work in the pinned TUI backend. Both paths feed raw bytes through `write_bytes`, with no local terminal process.
-- The pinned `nsh-ghostty` Rust sources are vendored with a macOS pointer fix. NSH can cancel a click while the mouse is moving. The terminal now finishes its drag on mouse release or pointer cancellation.
+- The vendored `nsh-ghostty` ends terminal drags on mouse release or pointer cancellation. On iOS, the terminal forwards software Return through Ghostty's key encoder and keeps the keyboard open.
 - Sheprd's Apache-2.0 client exposes raw attachments. Its crate manifest depends unconditionally on `sheprd-terminal`, which in turn builds `alacritty_terminal`. herdrlet uses a small transport for the published generation 1 protocol instead. [Sheprd client at `3f7b25d`](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-core-client/Cargo.toml), [terminal dependency](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-terminal/Cargo.toml)
 - The viewer consumes Herdr's initial ANSI paint and its subsequent raw stream in order. It requests up to 200 lines of history. The first paint carries reconstructed text, modes, and cursor. Core 0.1.23 forwards live Kitty Graphics bytes but its first paint does not replay images. A controlling viewer relies on its current window grid, so only one viewer should actively control the terminal when matching screen geometry matters. [Herdr protocol](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/README.md)
 - The local path opens the existing socket directly. Herdr's macOS app connection path can perform its own login-session handover. Direct dialing avoids that lifecycle behavior. The loopback SSH test used the published `hc connect` command. [macOS connector source](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/crates/herdr-core/src/platform/macos_session.rs)

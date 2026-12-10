@@ -1,5 +1,7 @@
 mod activity;
 mod connection;
+#[cfg(feature = "mobile")]
+mod mobile;
 mod sidebar;
 #[cfg(feature = "tui")]
 mod tui_terminal;
@@ -18,6 +20,7 @@ use nsh_core::{
         desktop::{OpenChange, quit, title_bar, window as app_window},
     },
     keymap::When,
+    platform::Idiom,
     prelude::*,
 };
 use nsh_ghostty::{
@@ -43,9 +46,9 @@ const SIDEBAR_BORDER_WIDTH: f32 = 1.0;
 const SIDEBAR_BUTTON_WIDTH: f32 = 28.0;
 const SIDEBAR_RIGHT_INSET: f32 = 10.0;
 const TITLE_BAR_HEIGHT: f32 = 36.0;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const FONT: &str = "Menlo";
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 const FONT: &str = "monospace";
 const FONT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 18.0;
@@ -82,6 +85,14 @@ enum FeedEvent {
 #[component]
 pub fn App() -> impl IntoElement {
     let feeding = signal(false);
+    let content = move || {
+        client_window()
+            .on_feeding(move |active: &bool| feeding.set(*active))
+            .feeding(feeding)
+    };
+    if settings().frontend.is_mobile() {
+        return content().into_element();
+    }
     let mut bar = TitleBarOptions::default();
     bar.style = TitleBarStyle::Hidden;
     bar.height = Some(px(TITLE_BAR_HEIGHT));
@@ -97,11 +108,8 @@ pub fn App() -> impl IntoElement {
                 quit();
             }
         })
-        .content(move || {
-            client_window()
-                .on_feeding(move |active: &bool| feeding.set(*active))
-                .feeding(feeding)
-        })
+        .content(content)
+        .into_element()
 }
 
 #[derive(Clone, Copy, PartialEq, Props)]
@@ -112,6 +120,7 @@ struct WindowProps {
 struct Viewer {
     attachment: Attachment,
     grid_wait: Option<(Grid, Instant)>,
+    focus_on_attach: bool,
 }
 
 struct PendingLaunch {
@@ -170,6 +179,8 @@ struct WindowState {
     attached: Signal<bool>,
     notice: Signal<String>,
     generation: Signal<u64>,
+    #[cfg(feature = "mobile")]
+    mobile: mobile::Session,
 }
 
 impl WindowState {
@@ -191,10 +202,10 @@ impl WindowState {
             self.notice.set("Select an available terminal".into());
             return;
         }
-        self.start_attachment(target);
+        self.start_attachment(target, true);
     }
 
-    fn start_attachment(self, target: TerminalTarget) {
+    fn start_attachment(self, target: TerminalTarget, focus_on_attach: bool) {
         let Some(endpoint) = self
             .setup
             .machine(&target.host)
@@ -207,6 +218,8 @@ impl WindowState {
             return;
         };
         self.narrow_sidebar_open.set(false);
+        #[cfg(feature = "mobile")]
+        self.mobile.clear_restore();
         self.detach("Opening terminal…");
         self.setup.pick(target.host.clone());
         self.collapsed_hosts.update(|hosts| {
@@ -219,16 +232,24 @@ impl WindowState {
         self.viewer.replace(Some(Viewer {
             attachment: Attachment::start(&settings().runtime, endpoint, target.address, grid),
             grid_wait: Some((grid, Instant::now() + GRID_TIMEOUT)),
+            focus_on_attach,
         }));
     }
 
     fn detach_host(self, host: &Host) {
         if self.has_selection_on(host) {
+            #[cfg(feature = "mobile")]
+            if settings().frontend.is_mobile() {
+                self.mobile.restore_current(self);
+                return;
+            }
             self.detach("Terminal connection closed");
         }
     }
 
     fn forget_host(self, host: &Host) {
+        #[cfg(feature = "mobile")]
+        self.mobile.forget(host);
         let canceled_launch = self.pending_launch.with(|pending| {
             if pending.as_ref().is_some_and(|launch| &launch.host == host) {
                 pending.take();
@@ -333,10 +354,13 @@ impl WindowState {
             {
                 // A successful run identifies this launch's terminal even if
                 // the event subscription has not published its record yet.
-                self.start_attachment(TerminalTarget {
-                    host,
-                    address: terminal.address,
-                });
+                self.start_attachment(
+                    TerminalTarget {
+                        host,
+                        address: terminal.address,
+                    },
+                    true,
+                );
                 return true;
             }
             Ok(terminal) => self.notice.set(format!("Started {}", terminal.label())),
@@ -346,7 +370,15 @@ impl WindowState {
     }
 
     fn update(self, cx: Scope<FeedEvent>) {
+        #[cfg(feature = "mobile")]
+        if self.mobile.is_suspended() {
+            return;
+        }
         self.setup.update(self);
+        #[cfg(feature = "mobile")]
+        if self.mobile.restore(self) {
+            return;
+        }
         if self.update_launch() {
             return;
         }
@@ -381,7 +413,7 @@ impl WindowState {
                     Ok(ViewerEvent::Attached) => {
                         self.attached.set(true);
                         self.notice.set(String::new());
-                        if !self.setup.editing_ssh.get_untracked() {
+                        if viewer.focus_on_attach && !self.setup.editing_ssh.get_untracked() {
                             api.focus();
                         }
                     }
@@ -423,6 +455,11 @@ impl WindowState {
             Ok(())
         });
         if let Err(error) = updates {
+            #[cfg(feature = "mobile")]
+            if settings().frontend.is_mobile() && self.attached.get_untracked() {
+                self.mobile.restore_current(self);
+                return;
+            }
             self.detach(&error);
         }
     }
@@ -430,6 +467,7 @@ impl WindowState {
     fn focus_terminal(self) {
         if !self.setup.editing_ssh.get_untracked()
             && self.attached.get_untracked()
+            && (!settings().frontend.is_mobile() || !self.narrow_sidebar_open.get_untracked())
             && let Some(api) = self.terminal_handle()
         {
             api.focus();
@@ -458,6 +496,7 @@ impl WindowState {
 
 #[component]
 fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
+    let mobile = settings().frontend.is_mobile();
     let setup = ConnectionSetup::new(settings().endpoint.clone());
     let cell_width = (measure_text(
         &format_font_css(FONT, FONT_SIZE, false, false),
@@ -484,18 +523,30 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         attached: signal(false),
         notice: signal(String::new()),
         generation: signal(0),
+        #[cfg(feature = "mobile")]
+        mobile: mobile::Session::new(),
     };
+    #[cfg(feature = "mobile")]
+    if mobile {
+        state.mobile.observe_lifecycle(state);
+    }
     let prefers_sidebar_open = signal(true);
     let preferred_sidebar_width = signal(DEFAULT_SIDEBAR_WIDTH);
     let window_width = signal(DEFAULT_WINDOW_WIDTH);
-    let sidebar_fits =
-        computed(move || window_width.get() >= MIN_SIDEBAR_WIDTH + MIN_TERMINAL_WIDTH);
+    let sidebar_fits = computed(move || {
+        if mobile {
+            idiom() != Idiom::Phone && window_width.get() >= MOBILE_SIDEBAR_WIDTH
+        } else {
+            window_width.get() >= MIN_SIDEBAR_WIDTH + MIN_TERMINAL_WIDTH
+        }
+    });
     let narrow_sidebar_open = state.narrow_sidebar_open;
     let sidebar_open = computed(move || {
         if sidebar_fits.get() {
             prefers_sidebar_open.get()
         } else {
-            narrow_sidebar_open.get() && !setup.editing_ssh.get()
+            (narrow_sidebar_open.get() || mobile && state.selected.get().is_none())
+                && !setup.editing_ssh.get()
         }
     });
     effect(move || {
@@ -512,10 +563,14 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         }
     });
     let sidebar_width = computed(move || {
-        preferred_sidebar_width
-            .get()
-            .min(max_sidebar_width.get())
-            .min(window_width.get())
+        if mobile && !sidebar_fits.get() {
+            window_width.get()
+        } else {
+            preferred_sidebar_width
+                .get()
+                .min(max_sidebar_width.get())
+                .min(window_width.get())
+        }
     });
     let input_blocked = computed(move || {
         state.menu_open.get() || setup.editing_ssh.get() || narrow_sidebar_open.get()
@@ -531,7 +586,9 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
             state.focus_terminal();
         } else {
             narrow_sidebar_open.update(|open| *open = !*open);
-            if !narrow_sidebar_open.get_untracked() {
+            if mobile && narrow_sidebar_open.get_untracked() {
+                dismiss_keyboard();
+            } else if !narrow_sidebar_open.get_untracked() {
                 state.focus_terminal();
             }
         }
@@ -543,7 +600,7 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
     };
     let (new_key, clipboard_keys) = if settings().frontend.is_tui() {
         ("F2", None)
-    } else if cfg!(target_os = "macos") {
+    } else if cfg!(target_os = "macos") || mobile {
         ("mod+n", Some(("mod+c", "mod+v")))
     } else {
         ("ctrl+shift+n", Some(("ctrl+shift+c", "ctrl+shift+v")))
@@ -590,7 +647,7 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         });
     });
 
-    view()
+    let body = view()
         .relative()
         .flex_1()
         .flex_row()
@@ -618,27 +675,53 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
             move || setup.editing_ssh.get(),
             move || connection::panel(state),
         ))
-        .child(
-            window_header(
-                sidebar_open,
-                sidebar_width,
-                setup.editing_ssh,
-                press_sidebar_button,
-            )
-            .z_index(2),
-        )
+        .child(when(
+            move || !mobile || sidebar_fits.get() || state.selected.get().is_some(),
+            move || {
+                window_header(
+                    sidebar_open,
+                    sidebar_width,
+                    sidebar_fits,
+                    setup.editing_ssh,
+                    press_sidebar_button,
+                )
+                .z_index(2)
+            },
+        ));
+    if mobile {
+        view()
+            .flex_1()
+            .bg(color(22, 25, 34))
+            .pt(|| safe_area().top)
+            .pr(|| safe_area().right)
+            .pb(|| safe_area().bottom.max(keyboard_height()))
+            .pl(|| safe_area().left)
+            .child(body)
+            .into_element()
+    } else {
+        body.into_element()
+    }
 }
 
+const MOBILE_SIDEBAR_WIDTH: f32 = 620.0;
+
 fn title_bar_height() -> Points {
-    title_bar().top.max(px(TITLE_BAR_HEIGHT))
+    if settings().frontend.is_mobile() {
+        px(44.0)
+    } else {
+        title_bar().top.max(px(TITLE_BAR_HEIGHT))
+    }
 }
 
 fn window_header(
     sidebar_open: Memo<bool>,
     sidebar_width: Memo<f32>,
+    sidebar_fits: Memo<bool>,
     editing_ssh: Signal<bool>,
     on_press: impl Fn() + Copy + 'static,
 ) -> View {
+    let mobile = settings().frontend.is_mobile();
+    let narrow_mobile = move || mobile && !sidebar_fits.get();
     let stroke = color(156, 168, 187);
     view()
         .absolute()
@@ -649,25 +732,32 @@ fn window_header(
         .flex_row()
         .items_center()
         .pl(move || {
+            if narrow_mobile() {
+                return px(8.0);
+            }
             let leading = title_bar().left + px(8.0);
             if sidebar_open.get() {
                 px(sidebar_width.get()
                     - SIDEBAR_BORDER_WIDTH
                     - SIDEBAR_RIGHT_INSET
-                    - SIDEBAR_BUTTON_WIDTH)
+                    - sidebar::button_width())
                 .max(leading)
             } else {
                 leading
             }
         })
-        .window_drag(true)
+        .window_drag(!mobile)
         .child(when(
             move || !editing_ssh.get(),
             move || {
                 view()
                     .role(AccessibilityRole::Button)
                     .label(move || {
-                        if sidebar_open.get() {
+                        if narrow_mobile() && sidebar_open.get() {
+                            "Return to Terminal"
+                        } else if narrow_mobile() {
+                            "Show Hosts"
+                        } else if sidebar_open.get() {
                             "Hide Sidebar"
                         } else {
                             "Show Sidebar"
@@ -676,24 +766,31 @@ fn window_header(
                     .focusable(true)
                     .window_drag(false)
                     .on_press(on_press)
-                    .size(px(SIDEBAR_BUTTON_WIDTH))
+                    .size(px(sidebar::button_width()))
                     .items_center()
                     .justify_center()
                     .rounded(px(6.0))
                     .hover(|style| style.bg(color(44, 54, 70)))
                     .focus_visible(|style| style.bg(color(59, 73, 96)))
-                    .child(if settings().frontend.is_tui() {
-                        text(move || if sidebar_open.get() { "‹" } else { "›" }).into_element()
-                    } else {
-                        view()
-                            .w(px(15.0))
-                            .h(px(12.0))
-                            .rounded(px(3.0))
-                            .border(px(1.0))
-                            .border_color(stroke)
-                            .child(view().ml(px(4.0)).w(px(1.0)).h_full().bg(stroke))
-                            .into_element()
-                    })
+                    .child(dynamic(move || {
+                        if narrow_mobile() {
+                            text(if sidebar_open.get() { "›" } else { "‹" })
+                                .text_size(px(26.0))
+                                .text_color(stroke)
+                                .into_element()
+                        } else if settings().frontend.is_tui() {
+                            text(if sidebar_open.get() { "‹" } else { "›" }).into_element()
+                        } else {
+                            view()
+                                .w(px(15.0))
+                                .h(px(12.0))
+                                .rounded(px(3.0))
+                                .border(px(1.0))
+                                .border_color(stroke)
+                                .child(view().ml(px(4.0)).w(px(1.0)).h_full().bg(stroke))
+                                .into_element()
+                        }
+                    }))
             },
         ))
 }
@@ -815,6 +912,15 @@ fn terminal_panel(
                     )
                 }),
         )
+        .child(when(
+            move || settings().frontend.is_mobile() && state.attached.get() && !input_blocked.get(),
+            move || {
+                #[cfg(feature = "mobile")]
+                return mobile::keyboard_keys(state);
+                #[cfg(not(feature = "mobile"))]
+                view()
+            },
+        ))
 }
 
 fn terminal_choices(list: &Listing) -> impl Iterator<Item = (&Terminal, String)> {

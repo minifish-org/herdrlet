@@ -1,39 +1,54 @@
 mod core;
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "ios")))]
 mod desktop;
 mod hosts;
-#[cfg(feature = "tui")]
+#[cfg(all(feature = "mobile", target_os = "ios"))]
+mod mobile;
+#[cfg(all(feature = "tui", not(target_os = "ios")))]
 mod tui;
 mod ui;
 mod wire;
 
+#[cfg(not(target_os = "ios"))]
 use std::{ffi::OsString, path::Path, process::ExitCode};
 
+#[cfg(not(target_os = "ios"))]
 use wire::Endpoint;
 
 const APP_NAME: &str = env!("CARGO_PKG_NAME");
 
-#[cfg(not(any(feature = "desktop", feature = "tui")))]
+#[cfg(all(not(target_os = "ios"), not(any(feature = "desktop", feature = "tui"))))]
 compile_error!("Enable the desktop or tui feature to build herdrlet.");
+#[cfg(all(target_os = "ios", not(feature = "mobile")))]
+compile_error!("Enable the mobile feature to build herdrlet for iOS.");
 
 #[derive(Clone, Copy)]
 enum Frontend {
-    #[cfg(feature = "desktop")]
+    #[cfg(all(feature = "desktop", not(target_os = "ios")))]
     Desktop,
-    #[cfg(feature = "tui")]
+    #[cfg(all(feature = "tui", not(target_os = "ios")))]
     Tui,
+    #[cfg(target_os = "ios")]
+    Mobile,
 }
 
 impl Frontend {
     fn is_tui(self) -> bool {
         match self {
-            #[cfg(feature = "desktop")]
+            #[cfg(all(feature = "desktop", not(target_os = "ios")))]
             Self::Desktop => false,
-            #[cfg(feature = "tui")]
+            #[cfg(all(feature = "tui", not(target_os = "ios")))]
             Self::Tui => true,
+            #[cfg(target_os = "ios")]
+            Self::Mobile => false,
         }
     }
 
+    fn is_mobile(self) -> bool {
+        cfg!(target_os = "ios")
+    }
+
+    #[cfg(not(target_os = "ios"))]
     fn run(self) -> ExitCode {
         match self {
             #[cfg(feature = "desktop")]
@@ -50,6 +65,22 @@ impl Frontend {
     }
 }
 
+fn connection_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("start Herdr connection worker")
+}
+
+#[cfg(all(feature = "mobile", target_os = "ios"))]
+fn main() {
+    let runtime = connection_runtime();
+    ui::configure(runtime.handle().clone(), None, Frontend::Mobile);
+    mobile::run();
+}
+
+#[cfg(not(target_os = "ios"))]
 fn main() -> ExitCode {
     let mut args = std::env::args_os();
     let executable = args.next().unwrap_or_else(|| APP_NAME.into());
@@ -77,17 +108,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("start Herdr connection worker");
+    let runtime = connection_runtime();
     ui::configure(runtime.handle().clone(), endpoint, frontend);
     let result = frontend.run();
     runtime.shutdown_timeout(std::time::Duration::from_millis(300));
     result
 }
 
+#[cfg(not(target_os = "ios"))]
 fn endpoint(args: &[OsString]) -> Result<Option<Endpoint>, String> {
     let endpoint = match args {
         [] => return Ok(None),
@@ -101,6 +129,7 @@ fn endpoint(args: &[OsString]) -> Result<Option<Endpoint>, String> {
     Ok(Some(endpoint))
 }
 
+#[cfg(not(target_os = "ios"))]
 fn usage(name: &str) -> String {
     let tui = if cfg!(feature = "tui") {
         " [--tui]"

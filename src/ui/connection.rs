@@ -10,6 +10,9 @@ use crate::{
 
 use super::{WindowState, color, settings, title_bar_height};
 
+#[cfg(all(feature = "mobile", target_vendor = "apple"))]
+use crate::wire::mobile::{confirm_host_key, probe_host, public_key, ssh_target_valid};
+
 #[derive(Clone)]
 pub(super) struct Machine {
     pub host: Host,
@@ -68,6 +71,12 @@ pub(super) struct ConnectionSetup {
     address: Signal<String>,
     local_start: Signal<Option<LocalStart>>,
     local_generation: Stored<u64>,
+    #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+    probe: Stored<Option<tokio::task::AbortHandle>>,
+    #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+    probing: Signal<bool>,
+    #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+    mobile_notice: Signal<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -87,7 +96,11 @@ impl ConnectionSetup {
             Some(Endpoint::Ssh(address)) => (default_local(), Some(Host::Ssh(address))),
             None => (default_local(), None),
         };
-        let mut machines = vec![Machine::new(Host::Local, local)];
+        let mut machines = if settings().frontend.is_mobile() {
+            Vec::new()
+        } else {
+            vec![Machine::new(Host::Local, local)]
+        };
         for address in saved.ssh.iter().cloned().chain(
             explicit_host
                 .iter()
@@ -117,6 +130,12 @@ impl ConnectionSetup {
             address: signal(String::new()),
             local_start: signal(None),
             local_generation: stored(0),
+            #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+            probe: stored(None),
+            #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+            probing: signal(false),
+            #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+            mobile_notice: signal(String::new()),
         }
     }
 
@@ -157,6 +176,9 @@ impl ConnectionSetup {
             } else if !connected {
                 if was_connected {
                     state.detach_host(&machine.host);
+                    if failed && settings().frontend.is_mobile() {
+                        self.retry(&machine.host);
+                    }
                 }
                 if failed
                     && machine.host == Host::Local
@@ -212,7 +234,7 @@ impl ConnectionSetup {
         {
             return;
         }
-        let Some(endpoint) = machine.endpoint else {
+        let Some(endpoint) = machine.endpoint.clone() else {
             return;
         };
         if *host == Host::Local {
@@ -220,10 +242,38 @@ impl ConnectionSetup {
                 .with(|generation| *generation = generation.wrapping_add(1));
             self.local_start.set(None);
         }
+        Self::open_catalog(machine, endpoint);
+    }
+
+    fn open_catalog(machine: Machine, endpoint: Endpoint) {
         machine.listing.set(Listing::default());
         machine
             .catalog
             .replace(Some(Catalog::start(&settings().runtime, endpoint)));
+    }
+
+    #[cfg(feature = "mobile")]
+    pub(super) fn suspend_remote(self) {
+        for machine in self.machines.get_untracked() {
+            machine.catalog.replace(None);
+            machine.listing.set(Listing::default());
+        }
+    }
+
+    #[cfg(feature = "mobile")]
+    pub(super) fn resume_remote(self) {
+        for machine in self.machines.get_untracked() {
+            if let Some(endpoint) = machine.endpoint.clone() {
+                Self::open_catalog(machine, endpoint);
+            }
+        }
+    }
+
+    #[cfg(feature = "mobile")]
+    pub(super) fn retry_remote(self) {
+        for machine in self.machines.get_untracked() {
+            self.retry(&machine.host);
+        }
     }
 
     pub(super) fn status_for(self, machine: &Machine) -> &'static str {
@@ -278,6 +328,8 @@ impl ConnectionSetup {
     }
 
     pub(super) fn edit_ssh(self, address: String) {
+        #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+        self.reset_host_check();
         self.address.set(address);
         self.editing_ssh.set(true);
     }
@@ -342,6 +394,107 @@ impl ConnectionSetup {
         self.editing_ssh.set(false);
     }
 
+    #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+    fn reset_host_check(self) {
+        if let Some(probe) = self.probe.replace(None) {
+            probe.abort();
+        }
+        self.probing.set(false);
+        self.mobile_notice.set(String::new());
+    }
+
+    #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+    fn check_host(self, address: &str) {
+        if self.probing.get_untracked() {
+            return;
+        }
+        let address = address.trim().to_owned();
+        if !ssh_target_valid(&address) {
+            self.mobile_notice
+                .set("Enter an SSH address like user@host".into());
+            return;
+        }
+        self.probing.set(true);
+        self.mobile_notice.set("Connecting…".into());
+        let host = address.clone();
+        let task = settings()
+            .runtime
+            .spawn(async move { probe_host(&host).await });
+        let check_id = task.id();
+        self.probe.replace(Some(task.abort_handle()));
+        self.await_result(async move {
+            let Ok(result) = task.await else {
+                return;
+            };
+            let is_current = || {
+                self.probe
+                    .with(|probe| probe.as_ref().is_some_and(|probe| probe.id() == check_id))
+            };
+            if !is_current() {
+                return;
+            }
+            let result = match result {
+                Ok(Some(key)) => {
+                    dismiss_keyboard();
+                    let answer = nsh_base::alert_dialog()
+                        .title(format!("Verify {address}"))
+                        .description(format!(
+                            "Compare this fingerprint with the one on your SSH host.\n\n{}",
+                            key.fingerprint
+                        ))
+                        .cancel("cancel", "Cancel")
+                        .action("trust", "Trust & Connect")
+                        .show()
+                        .await;
+                    if !is_current()
+                        || !answer.is_ok_and(|reply| reply.action.as_deref() == Some("trust"))
+                    {
+                        if is_current() {
+                            self.reset_host_check();
+                        }
+                        return;
+                    }
+                    settings()
+                        .runtime
+                        .spawn_blocking(move || confirm_host_key(&key))
+                        .await
+                        .unwrap_or_else(|error| Err(error.to_string()))
+                }
+                Ok(None) => Ok(()),
+                Err(error) => Err(error),
+            };
+            if !is_current() {
+                return;
+            }
+            self.probe.replace(None);
+            self.probing.set(false);
+            self.mobile_notice.set(String::new());
+            match result {
+                Ok(()) => self.add_ssh(address),
+                Err(error) => self.mobile_notice.set(error),
+            }
+        });
+    }
+
+    #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+    fn copy_public_key(self) {
+        let task = settings().runtime.spawn_blocking(public_key);
+        self.await_result(async move {
+            let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
+            if !self.editing_ssh.get_untracked() {
+                return;
+            }
+            match result {
+                Ok(key) => {
+                    set_clipboard(key).await;
+                    self.mobile_notice
+                        .set("Add this public key to your SSH account on the host.".into());
+                }
+                Err(error) => self.mobile_notice.set(error),
+            }
+        });
+    }
+
     pub(super) fn await_result(self, future: impl Future<Output = ()> + 'static) {
         self.owner.run(|| {
             spawn(future);
@@ -402,7 +555,13 @@ impl ConnectionSetup {
 
 pub(super) fn panel(state: WindowState) -> impl IntoElement {
     let setup = state.setup;
+    let mobile = settings().frontend.is_mobile();
     let submit = move |address: &str| {
+        #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+        if mobile {
+            setup.check_host(address);
+            return;
+        }
         let address = address.trim();
         if !address.is_empty() {
             setup.add_ssh(address.to_owned());
@@ -410,9 +569,83 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         }
     };
     let cancel = move || {
+        #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+        if mobile {
+            setup.reset_host_check();
+        }
         setup.editing_ssh.set(false);
-        state.focus_terminal();
+        if !mobile {
+            state.focus_terminal();
+        }
     };
+    let address = input()
+        .label("SSH address")
+        .value(move || setup.address.get())
+        .placeholder(if mobile {
+            "user@host"
+        } else {
+            "SSH alias or user@host"
+        })
+        .auto_focus(true)
+        .on_change(move |text: &str| {
+            #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+            if mobile {
+                setup.reset_host_check();
+            }
+            setup.address.set(text.to_owned());
+        })
+        .on_submit(submit)
+        .on_key_press(move |key: &str| {
+            if key == "Escape" {
+                cancel();
+            }
+        })
+        .h(px(if mobile { 44.0 } else { 38.0 }))
+        .px(px(10.0))
+        .rounded(px(7.0))
+        .bg(color(35, 42, 53))
+        .text_color(color(235, 240, 248));
+    let address = if mobile {
+        address
+            .auto_correct(false)
+            .auto_capitalize(AutoCapitalize::None)
+    } else {
+        address
+    };
+    let connect_disabled = move || {
+        #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+        if mobile && setup.probing.get() {
+            return true;
+        }
+        setup.address.with(|address| address.trim().is_empty())
+    };
+    let actions = view().flex_row().flex_wrap().justify_end().gap(px(8.0));
+    #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+    let actions = actions.child(mobile.then(|| {
+        action("Copy SSH Key", move || setup.copy_public_key())
+            .disabled(move || setup.probing.get())
+    }));
+    let form = view()
+        .w_full()
+        .max_w(px(320.0))
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            text("Connect over SSH")
+                .text_size(px(17.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(235, 240, 248)),
+        )
+        .child(address);
+    #[cfg(all(feature = "mobile", target_vendor = "apple"))]
+    let form = form.child(when(
+        move || mobile && !setup.mobile_notice.get().is_empty(),
+        move || {
+            text(move || setup.mobile_notice.get())
+                .text_size(px(12.0))
+                .text_color(color(193, 205, 222))
+        },
+    ));
     view()
         .absolute()
         .inset_0()
@@ -422,49 +655,12 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         .justify_center()
         .bg(color(22, 25, 34))
         .child(
-            view()
-                .w_full()
-                .max_w(px(320.0))
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    text("Connect over SSH")
-                        .text_size(px(17.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color(235, 240, 248)),
-                )
-                .child(
-                    input()
-                        .label("SSH address")
-                        .value(move || setup.address.get())
-                        .placeholder("SSH alias or user@host")
-                        .auto_focus(true)
-                        .on_change(move |text: &str| setup.address.set(text.to_owned()))
-                        .on_submit(submit)
-                        .on_key_press(move |key: &str| {
-                            if key == "Escape" {
-                                cancel();
-                            }
-                        })
-                        .h(px(38.0))
-                        .px(px(10.0))
-                        .rounded(px(7.0))
-                        .bg(color(35, 42, 53))
-                        .text_color(color(235, 240, 248)),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(action("Cancel", cancel))
-                        .child(
-                            action("Connect", move || submit(&setup.address.get_untracked()))
-                                .disabled(move || {
-                                    setup.address.with(|address| address.trim().is_empty())
-                                }),
-                        ),
+            form.child(
+                actions.child(action("Cancel", cancel)).child(
+                    action("Connect", move || submit(&setup.address.get_untracked()))
+                        .disabled(connect_disabled),
                 ),
+            ),
         )
 }
 
@@ -474,7 +670,11 @@ fn action(label: &'static str, press: impl Fn() + 'static) -> View {
         .label(label)
         .focusable(true)
         .on_press(press)
-        .h(px(34.0))
+        .h(px(if settings().frontend.is_mobile() {
+            44.0
+        } else {
+            34.0
+        }))
         .px(px(11.0))
         .items_center()
         .justify_center()

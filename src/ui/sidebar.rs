@@ -1,4 +1,4 @@
-use nsh_base::{HandleEdge, ResizeHandleState, resize_handle};
+use nsh_base::{HandleEdge, ResizeHandleState, alert_dialog, resize_handle};
 use nsh_core::{
     element::desktop::{MenuItem, popup_menu_at},
     prelude::*,
@@ -21,6 +21,7 @@ pub(super) fn terminal_sidebar(
     max_width: Memo<f32>,
     preferred_width: Signal<f32>,
 ) -> View {
+    let mobile = settings().frontend.is_mobile();
     let drag_start = stored(0.0);
     let divider_active = signal(false);
     view()
@@ -56,7 +57,7 @@ pub(super) fn terminal_sidebar(
                     sidebar_button(plus_icon(), "Connect over SSH", move || {
                         state.setup.edit_ssh(String::new());
                     })
-                    .w(px(SIDEBAR_BUTTON_WIDTH)),
+                    .w(px(button_width())),
                 ),
         )
         .child(
@@ -74,26 +75,31 @@ pub(super) fn terminal_sidebar(
                     )),
             ),
         )
-        .child(
-            resize_handle()
-                .edge(HandleEdge::Trailing)
-                .accessibility_label("Resize Sidebar")
-                .on_state_change(move |status: &ResizeHandleState| {
-                    divider_active.set(*status != ResizeHandleState::Idle);
-                })
-                .on_drag_start(move || {
-                    drag_start.replace(width.get_untracked());
-                })
-                .on_drag_move(move |offset: &Points| {
-                    let max = max_width.get_untracked();
-                    preferred_width
-                        .set((drag_start.get() + offset.0).clamp(MIN_SIDEBAR_WIDTH, max));
-                })
-                .on_drag_end(move |_: &Points| state.focus_terminal()),
-        )
+        .child(when(
+            move || !mobile,
+            move || {
+                resize_handle()
+                    .edge(HandleEdge::Trailing)
+                    .accessibility_label("Resize Sidebar")
+                    .on_state_change(move |status: &ResizeHandleState| {
+                        divider_active.set(*status != ResizeHandleState::Idle);
+                    })
+                    .on_drag_start(move || {
+                        drag_start.replace(width.get_untracked());
+                    })
+                    .on_drag_move(move |offset: &Points| {
+                        let max = max_width.get_untracked();
+                        preferred_width
+                            .set((drag_start.get() + offset.0).clamp(MIN_SIDEBAR_WIDTH, max));
+                    })
+                    .on_drag_end(move |_: &Points| state.focus_terminal())
+            },
+        ))
 }
 
 fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
+    let mobile = settings().frontend.is_mobile();
+    let is_ssh = machine.with_untracked(|machine| matches!(&machine.host, Host::Ssh(_)));
     let expanded = computed(move || {
         machine.with(|machine| {
             state
@@ -154,19 +160,21 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                             });
                             state.focus_terminal();
                         })
-                        .when(
-                            machine.with_untracked(|machine| matches!(&machine.host, Host::Ssh(_))),
-                            |heading| {
-                                heading.on_context_menu(move |event: &ContextMenuEvent| {
-                                    let host =
-                                        machine.with_untracked(|machine| machine.host.clone());
-                                    open_machine_menu(state, host, event.page_position);
-                                })
-                            },
-                        )
+                        .when(is_ssh && !mobile, |heading| {
+                            heading.on_context_menu(move |event: &ContextMenuEvent| {
+                                let host = machine.with_untracked(|machine| machine.host.clone());
+                                open_machine_menu(state, host, event.page_position);
+                            })
+                        })
+                        .when(is_ssh && mobile, |heading| {
+                            heading.on_long_press(move || {
+                                let host = machine.with_untracked(|machine| machine.host.clone());
+                                confirm_forget(state, host);
+                            })
+                        })
                         .flex_1()
                         .min_w(px(0.0))
-                        .h(px(28.0))
+                        .h(px(if mobile { 44.0 } else { 28.0 }))
                         .flex_row()
                         .items_center()
                         .gap(px(7.0))
@@ -220,7 +228,7 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                             state.launch(host);
                         },
                     )
-                    .w(px(SIDEBAR_BUTTON_WIDTH))
+                    .w(px(button_width()))
                     .disabled(move || state.launching.get() || !connected.get()),
                 ),
         )
@@ -285,6 +293,25 @@ fn open_machine_menu(state: WindowState, host: Host, position: Point<Points>) {
     });
 }
 
+fn confirm_forget(state: WindowState, host: Host) {
+    if state.menu_open.get_untracked() || state.setup.editing_ssh.get_untracked() {
+        return;
+    }
+    state.menu_open.set(true);
+    state.setup.await_result(async move {
+        let answer = alert_dialog()
+            .title("Forget Machine?")
+            .cancel("cancel", "Cancel")
+            .destructive("forget", "Forget")
+            .show()
+            .await;
+        if answer.is_ok_and(|answer| answer.action.as_deref() == Some("forget")) {
+            state.setup.forget(state, &host);
+        }
+        state.menu_open.set(false);
+    });
+}
+
 #[derive(Clone, PartialEq)]
 struct SidebarTerminal {
     address: String,
@@ -328,7 +355,11 @@ fn terminal_row(
         .rounded(px(7.0))
         .flex_row()
         .items_center()
-        .h(px(34.0))
+        .h(px(if settings().frontend.is_mobile() {
+            44.0
+        } else {
+            34.0
+        }))
         .min_w(px(0.0))
         .px(px(8.0))
         .gap(px(6.0))
@@ -365,7 +396,11 @@ fn sidebar_button(
         .label(label)
         .focusable(true)
         .on_press(on_press)
-        .h(px(26.0))
+        .h(px(if settings().frontend.is_mobile() {
+            44.0
+        } else {
+            26.0
+        }))
         .px(px(6.0))
         .items_center()
         .justify_center()
@@ -373,6 +408,14 @@ fn sidebar_button(
         .hover(|style| style.bg(color(44, 54, 70)))
         .focus_visible(|style| style.bg(color(59, 73, 96)))
         .child(face.into_element())
+}
+
+pub(super) fn button_width() -> f32 {
+    if settings().frontend.is_mobile() {
+        44.0
+    } else {
+        SIDEBAR_BUTTON_WIDTH
+    }
 }
 
 fn button_text(label: &'static str) -> Text {

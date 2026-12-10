@@ -4,28 +4,39 @@ use std::{
     collections::VecDeque,
     env,
     fmt::Display,
-    fs, io,
-    os::unix::fs::PermissionsExt,
+    io,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use serde_json::{Value, json};
+#[cfg(not(target_os = "ios"))]
+use std::{fs, os::unix::fs::PermissionsExt, process::Stdio};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    net::UnixStream,
-    process::{Child, ChildStderr, Command},
     task::JoinHandle,
     time::timeout,
 };
+#[cfg(not(target_os = "ios"))]
+use tokio::{
+    net::UnixStream,
+    process::{Child, ChildStderr, Command},
+};
+
+#[cfg(all(feature = "mobile", target_vendor = "apple"))]
+mod keychain;
+#[cfg(all(feature = "mobile", target_vendor = "apple"))]
+pub(crate) mod mobile;
+#[cfg(target_os = "ios")]
+use mobile::connect_ssh;
 
 const HEADER_LEN: usize = 9;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 const MAX_HELLO: u64 = 64 * 1024;
 const MAX_DIAGNOSTICS: usize = 8 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(not(target_os = "ios"))]
 const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
 
 // Match Herdr's Unix executable lookup. Also accept its `hc` alias when only that is installed.
@@ -92,6 +103,7 @@ impl Endpoint {
 
     pub async fn connect(&self) -> Result<Connection, String> {
         match self {
+            #[cfg(not(target_os = "ios"))]
             Self::Local(path) => {
                 let stream = timeout(CONNECT_TIMEOUT, UnixStream::connect(path))
                     .await
@@ -100,7 +112,9 @@ impl Endpoint {
                 let (reader, writer) = stream.into_split();
                 Ok(Connection::new(reader, writer, None))
             }
-            Self::Ssh(host) => connect_ssh(host),
+            #[cfg(target_os = "ios")]
+            Self::Local(_) => Err("Connect to a machine over SSH".into()),
+            Self::Ssh(host) => connect_ssh(host).await,
         }
     }
 }
@@ -123,6 +137,7 @@ fn login_runtime_dir() -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(target_os = "ios"))]
 pub async fn local_core_executable() -> Result<PathBuf, String> {
     let path = env::var_os("PATH").unwrap_or_default();
     let home_bin = env::home_dir().map(|home| home.join(".local/bin"));
@@ -143,6 +158,7 @@ pub async fn local_core_executable() -> Result<PathBuf, String> {
     Err("Herdr Core was not found on PATH or in ~/.local/bin".into())
 }
 
+#[cfg(not(target_os = "ios"))]
 async fn is_herdr_core(executable: &Path) -> bool {
     let Ok(mut child) = Command::new(executable)
         .arg("--version")
@@ -164,6 +180,7 @@ async fn is_herdr_core(executable: &Path) -> bool {
     )
 }
 
+#[cfg(not(target_os = "ios"))]
 pub async fn start_local_core(executable: &Path, socket: &Path) -> Result<(), String> {
     let socket = std::path::absolute(socket).map_err(|error| error.to_string())?;
     let mut child = Command::new(executable)
@@ -196,6 +213,17 @@ pub async fn start_local_core(executable: &Path, socket: &Path) -> Result<(), St
     }
 }
 
+#[cfg(target_os = "ios")]
+pub async fn local_core_executable() -> Result<PathBuf, String> {
+    Err("Connect to a machine over SSH".into())
+}
+
+#[cfg(target_os = "ios")]
+pub async fn start_local_core(_: &Path, _: &Path) -> Result<(), String> {
+    Err("Connect to a machine over SSH".into())
+}
+
+#[cfg(not(target_os = "ios"))]
 async fn bounded_output(mut reader: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
     let mut output = Vec::new();
     (&mut reader)
@@ -206,7 +234,8 @@ async fn bounded_output(mut reader: impl AsyncRead + Unpin) -> io::Result<Vec<u8
     Ok(output)
 }
 
-fn connect_ssh(host: &str) -> Result<Connection, String> {
+#[cfg(not(target_os = "ios"))]
+async fn connect_ssh(host: &str) -> Result<Connection, String> {
     if host.is_empty()
         || host.starts_with('-')
         || host.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -350,12 +379,13 @@ impl Connection {
 }
 
 struct SshDiagnostics {
-    _child: Child,
+    _transport: Box<dyn Send>,
     drain: Option<JoinHandle<()>>,
     errors: Arc<Mutex<VecDeque<u8>>>,
 }
 
 impl SshDiagnostics {
+    #[cfg(not(target_os = "ios"))]
     fn new(child: Child, mut stderr: ChildStderr) -> Self {
         let errors = Arc::new(Mutex::new(VecDeque::<u8>::new()));
         let tail = Arc::clone(&errors);
@@ -369,7 +399,7 @@ impl SshDiagnostics {
             }
         });
         Self {
-            _child: child,
+            _transport: Box::new(child),
             drain: Some(drain),
             errors,
         }

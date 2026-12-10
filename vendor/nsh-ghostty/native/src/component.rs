@@ -145,6 +145,11 @@ pub struct GhosttyTerminalApi {
 }
 
 impl GhosttyTerminalApi {
+    /// Send a key from a native software keyboard accessory through the current terminal modes.
+    pub fn send_key(&self, key: &str, code: &str, modifiers: Modifiers) {
+        self.term.handle_bound_key(key, code, modifiers);
+    }
+
     /// Feed raw VT/ANSI output bytes directly into the terminal without UTF-8 conversion
     /// (Rust-only zero-copy convenience method).
     pub fn write_bytes(&self, data: &[u8]) {
@@ -2375,7 +2380,7 @@ fn build_ime_sink(
         state.clone(),
     );
 
-    input()
+    let sink = input()
         .element_ref(&state.sink)
         .absolute()
         .left(move || Length::from(place.get().x))
@@ -2398,7 +2403,15 @@ fn build_ime_sink(
         .on_composition_change(move |comp: &Composition| s_compose.sink_composed(comp))
         .on_paste(move |paste: &PasteEvent| s_paste.paste(&paste.text))
         .on_focus(move || s_focus.on_focus_changed(true))
-        .on_blur(move || s_blur.on_focus_changed(false))
+        .on_blur(move || s_blur.on_focus_changed(false));
+
+    // UIKit's software Return submits the field without a hardware key event.
+    #[cfg(target_os = "ios")]
+    let sink = sink
+        .submit_behavior(nsh_core::element::SubmitBehavior::Submit)
+        .on_submit(move |_: &str| state.handle_bound_key("Enter", "Enter", Modifiers::default()));
+
+    sink
 }
 
 fn resolve_theme(

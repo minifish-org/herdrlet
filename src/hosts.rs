@@ -164,12 +164,21 @@ fn invalid_config(error: &io::Error) -> bool {
     )
 }
 
+#[cfg(not(target_os = "ios"))]
 fn config_root() -> io::Result<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| env::home_dir().map(|home| home.join(".config")))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "could not find settings folder"))
+}
+
+#[cfg(target_os = "ios")]
+fn config_root() -> io::Result<PathBuf> {
+    env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join("Library/Application Support"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "could not find app storage"))
 }
 
 #[cfg(test)]
