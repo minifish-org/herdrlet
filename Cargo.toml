@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.97"
 license = "Apache-2.0"
 description = "A lightweight native client for Herdr Core"
+repository = "https://github.com/minifish-org/herdrlet"
 
 [features]
 default = ["desktop"]
@@ -18,7 +19,7 @@ crossterm = { version = "0.29", features = ["use-dev-tty"], optional = true }
 nsh-base = { version = "=0.7.0", default-features = false }
 nsh-core = "=0.7.0"
 nsh-platform-tui = { version = "=0.7.0", default-features = false, features = ["run-app"], optional = true }
-nsh-ghostty = { git = "https://github.com/minifish-org/nsh-ghostty", rev = "48f3164321e1720a923f750af96a5cec6a78d3f2", default-features = false }
+nsh-ghostty = { git = "https://github.com/minifish-org/nsh-ghostty", rev = "18a99508f35db92495005cb93d8e5becd834f4f9", default-features = false }
 ratatui-core = { version = "0.1.2", optional = true }
 ratatui-crossterm = { version = "0.1.2", optional = true }
 serde = { version = "1", features = ["derive"] }

@@ -53,7 +53,7 @@ const FONT: &str = "Menlo";
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
 const FONT: &str = "monospace";
 const FONT_SIZE: f32 = 13.0;
-const LINE_HEIGHT: f32 = 18.0;
+pub(crate) const LINE_HEIGHT: f32 = 18.0;
 const UPDATE_PERIOD: Duration = Duration::from_millis(12);
 const GRID_TIMEOUT: Duration = Duration::from_secs(2);
 struct Settings {
@@ -183,6 +183,10 @@ struct WindowState {
     find: terminal_tools::Find,
     #[cfg(feature = "tui")]
     tui_terminal: ComponentRef<nsh_base::Terminal>,
+    #[cfg(feature = "tui")]
+    tui_mouse: Stored<Option<nsh_ghostty::GhosttyCellMouse>>,
+    #[cfg(feature = "tui")]
+    tui_mouse_tracking: Signal<bool>,
     terminal_grid: Stored<Option<(u64, Grid)>>,
     selected: Signal<Option<TerminalTarget>>,
     screen_grid: Signal<Option<Grid>>,
@@ -243,8 +247,7 @@ impl WindowState {
         self.screen_grid.set(Some(grid));
         self.viewer.replace(Some(Viewer {
             #[cfg(all(target_os = "macos", feature = "tui"))]
-            clipboard: (settings().frontend.is_tui() && matches!(target.host, Host::Ssh(_)))
-                .then(Box::default),
+            clipboard: settings().frontend.is_tui().then(Box::default),
             attachment: Attachment::start(
                 &settings().runtime,
                 endpoint,
@@ -302,6 +305,11 @@ impl WindowState {
 
     fn detach(self, notice: &str) {
         self.find.reset();
+        #[cfg(feature = "tui")]
+        {
+            self.tui_mouse.replace(None);
+            self.tui_mouse_tracking.set(false);
+        }
         self.generation
             .update(|value| *value = value.wrapping_add(1));
         self.viewer.replace(None);
@@ -477,6 +485,17 @@ impl WindowState {
                 cx.emit(FeedEvent::Feeding(false));
             }
             if consumed > 0 {
+                #[cfg(feature = "tui")]
+                if settings().frontend.is_tui() {
+                    let tracking = self.tui_mouse.with(|mouse| {
+                        mouse
+                            .as_ref()
+                            .is_some_and(nsh_ghostty::GhosttyCellMouse::is_tracking)
+                    });
+                    if self.tui_mouse_tracking.get_untracked() != tracking {
+                        self.tui_mouse_tracking.set(tracking);
+                    }
+                }
                 self.screen_grid.set(None);
                 viewer
                     .attachment
@@ -548,6 +567,10 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         find: terminal_tools::Find::new(),
         #[cfg(feature = "tui")]
         tui_terminal: component_ref::<nsh_base::Terminal>(),
+        #[cfg(feature = "tui")]
+        tui_mouse: stored(None),
+        #[cfg(feature = "tui")]
+        tui_mouse_tracking: signal(false),
         terminal_grid: stored(None),
         selected: signal(None),
         screen_grid: signal(None),
@@ -735,6 +758,7 @@ fn window_header(
     on_press: impl Fn() + Copy + 'static,
 ) -> View {
     let mobile = settings().frontend.is_mobile();
+    let tui = settings().frontend.is_tui();
     let narrow_mobile = move || mobile && !sidebar_fits.get();
     let stroke = colors::MUTED;
     view()
@@ -764,9 +788,28 @@ fn window_header(
         .child(when(
             move || !editing_ssh.get(),
             move || {
-                view()
-                    .role(AccessibilityRole::Button)
-                    .label(move || {
+                sidebar::icon_button(
+                    dynamic(move || {
+                        if narrow_mobile() {
+                            text(if sidebar_open.get() { "›" } else { "‹" })
+                                .text_size(px(26.0))
+                                .text_color(stroke)
+                                .into_element()
+                        } else if tui {
+                            sidebar::tui_button_face(if sidebar_open.get() { "◀" } else { "▶" })
+                                .into_element()
+                        } else {
+                            view()
+                                .w(px(15.0))
+                                .h(px(12.0))
+                                .rounded(px(3.0))
+                                .border(px(1.0))
+                                .border_color(colors::SECONDARY)
+                                .child(view().ml(px(4.0)).w(px(1.0)).h_full().bg(colors::SECONDARY))
+                                .into_element()
+                        }
+                    }),
+                    move || {
                         if narrow_mobile() && sidebar_open.get() {
                             "Return to Terminal"
                         } else if narrow_mobile() {
@@ -776,35 +819,10 @@ fn window_header(
                         } else {
                             "Show Sidebar"
                         }
-                    })
-                    .focusable(true)
-                    .window_drag(false)
-                    .on_press(on_press)
-                    .size(px(sidebar::button_width()))
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .hover(|style| style.bg(colors::HOVER))
-                    .focus_visible(|style| style.bg(colors::FOCUS))
-                    .child(dynamic(move || {
-                        if narrow_mobile() {
-                            text(if sidebar_open.get() { "›" } else { "‹" })
-                                .text_size(px(26.0))
-                                .text_color(stroke)
-                                .into_element()
-                        } else if settings().frontend.is_tui() {
-                            text(if sidebar_open.get() { "‹" } else { "›" }).into_element()
-                        } else {
-                            view()
-                                .w(px(15.0))
-                                .h(px(12.0))
-                                .rounded(px(3.0))
-                                .border(px(1.0))
-                                .border_color(stroke)
-                                .child(view().ml(px(4.0)).w(px(1.0)).h_full().bg(stroke))
-                                .into_element()
-                        }
-                    }))
+                    },
+                    on_press,
+                )
+                .window_drag(false)
             },
         ))
 }
@@ -1003,11 +1021,12 @@ fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bo
     };
     #[cfg(feature = "tui")]
     if settings().frontend.is_tui() {
-        return tui_terminal::view(
-            &state.tui_terminal,
+        return tui_terminal::terminal_view(
+            state,
             generation,
             width,
             height,
+            input_blocked,
             on_data,
             on_grid,
         )

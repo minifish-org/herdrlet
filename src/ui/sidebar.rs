@@ -7,12 +7,9 @@ use nsh_core::{
 use crate::hosts::Host;
 
 use super::{
-    MIN_SIDEBAR_WIDTH, SIDEBAR_BORDER_WIDTH, SIDEBAR_BUTTON_WIDTH, SIDEBAR_RIGHT_INSET,
-    TerminalTarget, WindowState,
-    activity::{Activity, indicator},
-    colors,
-    connection::Machine,
-    settings, terminal_choices, title_bar_height,
+    LINE_HEIGHT, MIN_SIDEBAR_WIDTH, SIDEBAR_BORDER_WIDTH, SIDEBAR_BUTTON_WIDTH,
+    SIDEBAR_RIGHT_INSET, TerminalTarget, WindowState, activity::Activity, colors,
+    connection::Machine, settings, terminal_choices, title_bar_height,
 };
 
 pub(super) fn terminal_sidebar(
@@ -22,6 +19,8 @@ pub(super) fn terminal_sidebar(
     preferred_width: Signal<f32>,
 ) -> View {
     let mobile = settings().frontend.is_mobile();
+    let tui = settings().frontend.is_tui();
+    let desktop = !mobile && !tui;
     let drag_start = stored(0.0);
     let divider_active = signal(false);
     view()
@@ -51,20 +50,21 @@ pub(super) fn terminal_sidebar(
                         .flex_1()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors::SECONDARY),
+                        .text_color(if desktop {
+                            colors::MUTED
+                        } else {
+                            colors::SECONDARY
+                        }),
                 )
-                .child(
-                    sidebar_button(plus_icon(), "Connect over SSH", move || {
-                        state.setup.edit_ssh(String::new());
-                    })
-                    .w(px(button_width())),
-                ),
+                .child(add_button("Connect over SSH", move || {
+                    state.setup.edit_ssh(String::new());
+                })),
         )
         .child(
             scroll().flex_1().min_h(px(0.0)).child(
                 view()
                     .flex_col()
-                    .gap(px(9.0))
+                    .gap(px(if tui { LINE_HEIGHT } else { 9.0 }))
                     .pl(px(8.0))
                     .pr(px(SIDEBAR_RIGHT_INSET))
                     .pb(px(8.0))
@@ -99,6 +99,8 @@ pub(super) fn terminal_sidebar(
 
 fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
     let mobile = settings().frontend.is_mobile();
+    let tui = settings().frontend.is_tui();
+    let desktop = !mobile && !tui;
     let is_ssh = machine.with_untracked(|machine| matches!(&machine.host, Host::Ssh(_)));
     let expanded = computed(move || {
         machine.with(|machine| {
@@ -177,17 +179,50 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                         .h(px(if mobile { 44.0 } else { 28.0 }))
                         .flex_row()
                         .items_center()
-                        .gap(px(7.0))
-                        .px(px(7.0))
+                        .gap(px(if tui { 0.0 } else { 7.0 }))
+                        .pl(px(if tui { 0.0 } else { 7.0 }))
+                        .pr(px(7.0))
                         .rounded(px(6.0))
                         .hover(|style| style.bg(colors::HOVER))
                         .focus_visible(|style| style.bg(colors::FOCUS))
+                        .when(tui, |heading| {
+                            heading
+                                .relative()
+                                // Reserve the disclosure gutter explicitly so
+                                // NSH leaves room for only one arrow.
+                                .child(
+                                    view()
+                                        .w(px(16.0))
+                                        .h(px(LINE_HEIGHT))
+                                        .flex_shrink_0()
+                                        .pointer_events(PointerEvents::None),
+                                )
+                                .child(
+                                    disclosure_glyph(expanded, true)
+                                        .absolute()
+                                        .left(px(0.0))
+                                        .top(px(0.0)),
+                                )
+                        })
+                        .when(!tui, |heading| {
+                            heading.child(
+                                view()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .pointer_events(PointerEvents::None)
+                                    .when(desktop, |slot| {
+                                        slot.size(px(16.0)).rounded(px(4.0)).bg(colors::CONTROL)
+                                    })
+                                    .child(disclosure_glyph(expanded, false)),
+                            )
+                        })
                         .child(
-                            view()
-                                .size(px(6.0))
+                            text("●")
                                 .flex_shrink_0()
-                                .rounded_full()
-                                .bg(move || {
+                                .text_size(px(8.0))
+                                .accessibility_elements_hidden(true)
+                                .text_color(move || {
                                     if connected.get() {
                                         AdaptiveColor::rgb(0x517c61, 0x90ad94)
                                     } else if error.with(Option::is_some) {
@@ -201,24 +236,19 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                             text(move || name.get())
                                 .flex_1()
                                 .min_w(px(0.0))
+                                .when(tui, |name| name.ml(px(8.0)))
                                 .truncate()
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors::SECONDARY),
-                        )
-                        .child(when(
-                            || !settings().frontend.is_tui(),
-                            move || {
-                                text(move || if expanded.get() { "▾" } else { "▸" })
-                                    .flex_shrink_0()
-                                    .text_size(px(13.0))
-                                    .text_color(colors::MUTED)
-                            },
-                        )),
+                                .text_color(if desktop {
+                                    colors::TEXT
+                                } else {
+                                    colors::SECONDARY
+                                }),
+                        ),
                 )
                 .child(
-                    sidebar_button(
-                        plus_icon(),
+                    add_button(
                         move || format!("New Terminal on {}", name.get()),
                         move || {
                             let host = machine.with_untracked(|machine| machine.host.clone());
@@ -228,7 +258,6 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                             state.launch(host);
                         },
                     )
-                    .w(px(button_width()))
                     .disabled(move || state.launching.get() || !connected.get()),
                 ),
         )
@@ -236,6 +265,10 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
             view()
                 .flex_col()
                 .gap(px(3.0))
+                // Terminal padding tops out at two columns. The margin
+                // keeps one more column before the session rows.
+                .when(tui, |sessions| sessions.ml(px(8.0)).pl(px(24.0)))
+                .when(desktop, |sessions| sessions.ml(px(12.0)))
                 .child(each(
                     rows,
                     |row| row.address.clone(),
@@ -362,8 +395,8 @@ fn terminal_row(
         }))
         .min_w(px(0.0))
         .px(px(8.0))
+        .when(!settings().frontend.is_tui(), |row| row.pl(px(30.0)))
         .gap(px(6.0))
-        .child(indicator(activity))
         .child(
             text(move || row.with(|row| row.name.clone()))
                 .flex_1()
@@ -418,15 +451,45 @@ pub(super) fn button_width() -> f32 {
     }
 }
 
+fn add_button(label: impl IntoReactive<SharedString>, on_press: impl Fn() + 'static) -> View {
+    icon_button(plus_icon(), label, on_press)
+}
+
+pub(super) fn icon_button(
+    face: impl IntoElement,
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> View {
+    let frontend = settings().frontend;
+    sidebar_button(face, label, on_press)
+        .size(px(button_width()))
+        .when(!frontend.is_mobile(), |button| button.bg(colors::CONTROL))
+        .when(frontend.is_tui(), |button| button.px(px(0.0)))
+}
+
 fn button_text(label: &'static str) -> Text {
     text(label)
         .text_size(px(12.0))
         .text_color(colors::SECONDARY)
 }
 
+fn disclosure_glyph(expanded: Memo<bool>, tui: bool) -> Text {
+    text(move || match (tui, expanded.get()) {
+        (true, true) => "▼",
+        (true, false) => "▶",
+        (false, true) => "▾",
+        (false, false) => "▸",
+    })
+    .flex_shrink_0()
+    .text_size(px(15.0))
+    .text_color(if tui { colors::TEXT } else { colors::SECONDARY })
+    .pointer_events(PointerEvents::None)
+    .accessibility_elements_hidden(true)
+}
+
 fn plus_icon() -> impl IntoElement {
     if settings().frontend.is_tui() {
-        return text("+").into_element();
+        return tui_button_face("✚").into_element();
     }
     let stroke = colors::TEXT;
     view()
@@ -452,4 +515,11 @@ fn plus_icon() -> impl IntoElement {
                 .bg(stroke),
         )
         .into_element()
+}
+
+pub(super) fn tui_button_face(label: &'static str) -> Text {
+    text(label)
+        .text_color(colors::TEXT)
+        .font_weight(FontWeight::BOLD)
+        .accessibility_elements_hidden(true)
 }

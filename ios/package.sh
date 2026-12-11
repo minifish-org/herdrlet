@@ -32,6 +32,7 @@ case "${1-}" in
 esac
 
 cd "$(dirname "$0")/.."
+. ./scripts/package-build-paths.sh
 sdk_root=$(xcrun --sdk "$sdk" --show-sdk-path)
 version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
 minimum=$(plutil -extract MinimumOSVersion raw ios/Info.plist)
@@ -91,6 +92,7 @@ if [ "$1" = store ]; then
 fi
 mkdir -p "$app"
 cp "target/$target/release/herdrlet" "$app/herdrlet"
+prepare_packaged_binary "$app/herdrlet"
 cp ios/Info.plist "$app/Info.plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Info.plist"
 plutil -insert CFBundleVersion -string "${HERDRLET_IOS_BUILD_NUMBER:-1}" "$app/Info.plist"

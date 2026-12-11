@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    strategy:
+      matrix:
+        os: [macos-26, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libgtk-4-dev pkg-config xz-utils
+          zig_archive=zig-aarch64-linux-0.17.0.tar.xz
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://ziglang.org/download/0.17.0/$zig_archive" -o "$zig_archive"
+          printf '%s  %s\n' 9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8 "$zig_archive" | sha256sum --check
+          tar -xf "$zig_archive"
+          printf '%s\n' "$RUNNER_TEMP/${zig_archive%.tar.xz}" >> "$GITHUB_PATH"
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --all-features
+      - run: cargo build --locked
+      - run: cargo build --locked --no-default-features --features tui
+      - name: Check TUI linkage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          ldd target/debug/herdrlet | awk '/libgtk/ { print; linked = 1 } END { exit linked }'

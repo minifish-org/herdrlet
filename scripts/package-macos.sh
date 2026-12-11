@@ -74,6 +74,7 @@ if [ -n "$update_feed" ]; then
 fi
 
 cd "$(dirname "$0")/.."
+. ./scripts/package-build-paths.sh
 version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'Expected a three-part version in Cargo.toml.'
 
@@ -95,6 +96,7 @@ build() {
         cargo build --locked --release --target "$target" --target-dir "$target_dir" \
         --no-default-features --features "$1" >&2
     install -m 755 "$target_dir/$target/release/herdrlet" "$2"
+    prepare_packaged_binary "$2"
 }
 
 build desktop "$app/Contents/MacOS/herdrlet"

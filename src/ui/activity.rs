@@ -1,4 +1,4 @@
-use nsh_core::prelude::*;
+use nsh_core::prelude::AdaptiveColor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Activity {
@@ -44,56 +44,4 @@ impl Activity {
         };
         AdaptiveColor::rgb(light, dark)
     }
-}
-
-pub(super) fn indicator(status: Memo<Activity>) -> impl IntoElement {
-    let halo = animated_value(1.0);
-    effect(move || {
-        let (duration, repeating) = match status.get() {
-            Activity::Working => (1_400.0, true),
-            Activity::Blocked => (2_200.0, true),
-            Activity::Done | Activity::Error => (560.0, false),
-            Activity::Idle | Activity::Unreported => {
-                halo.set(1.0);
-                return;
-            }
-        };
-        if reduce_motion() {
-            halo.set(1.0);
-            return;
-        }
-
-        halo.set(0.0);
-        let animation = Animation::timing(&halo, 1.0, Timing::new(duration, Easing::EaseOut));
-        let animation = if repeating {
-            animation.looped(None)
-        } else {
-            animation
-        };
-        let _ = animation.start();
-        cleanup(move || animation.stop());
-    });
-
-    view()
-        .relative()
-        .size(px(16.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .pointer_events(PointerEvents::None)
-        .child(
-            view()
-                .absolute()
-                .size(px(7.0))
-                .rounded_full()
-                .bg(move || status.get().color())
-                .bind_opacity(&halo.interpolate(&[0.0, 1.0], &[0.40, 0.0]))
-                .bind_scale(&halo.interpolate(&[0.0, 1.0], &[1.0, 2.2])),
-        )
-        .child(
-            view()
-                .size(px(7.0))
-                .rounded_full()
-                .bg(move || status.get().color()),
-        )
 }

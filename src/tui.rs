@@ -20,12 +20,14 @@ use crossterm::{
 };
 use nsh_core::{geometry::px, platform::ColorScheme};
 use nsh_platform_tui::{
-    App, AppOptions, AppView, CellSize, Input, Modifiers, MouseButton, MouseInput, MouseKind, Root,
-    RunEvent, run_app,
+    App, AppOptions, AppView, CellSize, ColorDepth, Input, Modifiers, MouseButton, MouseInput,
+    MouseKind, Root, RunEvent, run_app,
 };
 use ratatui_core::terminal::Terminal;
 use ratatui_crossterm::CrosstermBackend;
-use terminal_colorsaurus::{QueryOptions, ThemeMode, theme_mode};
+use terminal_colorsaurus::{QueryOptions, ThemeMode, color_palette};
+
+pub(crate) const CELL_WIDTH: f32 = 8.0;
 
 pub(crate) fn run() -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -36,20 +38,26 @@ pub(crate) fn run() -> io::Result<()> {
     }
 
     let mut options = AppOptions::default();
+    if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        options.capabilities.colors = ColorDepth::Monochrome;
+    }
     #[cfg(target_os = "macos")]
     {
         options.clipboard = Some(std::sync::Arc::new(clipboard::MacClipboard));
     }
     // One Ghostty row maps to one row in the outer terminal.
-    options.cells = CellSize::new(px(8.0), px(18.0)).map_err(io::Error::other)?;
-    // Probe before the input loop owns the terminal, then let it draw its own default colors.
+    options.cells =
+        CellSize::new(px(CELL_WIDTH), px(crate::ui::LINE_HEIGHT)).map_err(io::Error::other)?;
+    // Give NSH the outer terminal palette so its selection bands fit the theme.
     let mut query = QueryOptions::default();
     query.timeout = Duration::from_millis(100);
-    if let Ok(appearance) = theme_mode(query) {
-        options.capabilities.background = match appearance {
+    if let Ok(palette) = color_palette(query) {
+        options.capabilities.background = match palette.theme_mode() {
             ThemeMode::Light => ColorScheme::Light,
             ThemeMode::Dark => ColorScheme::Dark,
         };
+        options.capabilities.background_color = Some(palette.background.scale_to_8bit().into());
+        options.capabilities.foreground_color = Some(palette.foreground.scale_to_8bit().into());
     }
     let mut view = AppView::new(options);
     let failure = Rc::new(RefCell::new(None));
