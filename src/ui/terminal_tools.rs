@@ -9,7 +9,7 @@ use nsh_core::{
 };
 use nsh_ghostty::GhosttyTerminalApi;
 
-use super::{WindowState, color, settings};
+use super::{WindowState, colors, settings};
 
 pub(super) fn enabled() -> bool {
     cfg!(target_os = "macos") && !settings().frontend.is_tui()
@@ -180,8 +180,8 @@ pub(super) fn find_bar(state: WindowState) -> impl IntoElement {
                 .h(px(23.0))
                 .px(px(7.0))
                 .text_size(px(12.0))
-                .text_color(color(235, 240, 248))
-                .bg(color(35, 42, 53))
+                .text_color(colors::TEXT)
+                .bg(colors::FIELD)
                 .rounded(px(5.0)),
         )
         .child(when(
@@ -189,7 +189,7 @@ pub(super) fn find_bar(state: WindowState) -> impl IntoElement {
             || {
                 text("No matches")
                     .text_size(px(12.0))
-                    .text_color(color(181, 192, 208))
+                    .text_color(colors::SECONDARY)
             },
         ))
         .child(find_button("↑", "Previous Match", move || {
@@ -212,12 +212,8 @@ fn find_button(symbol: &'static str, label: &'static str, action: impl Fn() + 's
         .items_center()
         .justify_center()
         .rounded(px(5.0))
-        .hover(|style| style.bg(color(44, 54, 70)))
-        .child(
-            text(symbol)
-                .text_size(px(14.0))
-                .text_color(color(235, 240, 248)),
-        )
+        .hover(|style| style.bg(colors::HOVER))
+        .child(text(symbol).text_size(px(14.0)).text_color(colors::TEXT))
 }
 
 #[derive(Clone, Copy)]

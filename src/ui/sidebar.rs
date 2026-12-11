@@ -10,7 +10,7 @@ use super::{
     MIN_SIDEBAR_WIDTH, SIDEBAR_BORDER_WIDTH, SIDEBAR_BUTTON_WIDTH, SIDEBAR_RIGHT_INSET,
     TerminalTarget, WindowState,
     activity::{Activity, indicator},
-    color,
+    colors,
     connection::Machine,
     settings, terminal_choices, title_bar_height,
 };
@@ -30,13 +30,13 @@ pub(super) fn terminal_sidebar(
         .flex_shrink_0()
         .flex_col()
         .pt(title_bar_height)
-        .bg(color(27, 31, 39))
+        .bg(colors::SIDEBAR)
         .border_r(px(SIDEBAR_BORDER_WIDTH))
         .border_color(move || {
             if divider_active.get() {
-                color(99, 119, 146)
+                AdaptiveColor::rgb(0x71839c, 0x637792)
             } else {
-                color(45, 52, 64)
+                colors::BORDER
             }
         })
         .child(
@@ -51,7 +51,7 @@ pub(super) fn terminal_sidebar(
                         .flex_1()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color(181, 192, 208)),
+                        .text_color(colors::SECONDARY),
                 )
                 .child(
                     sidebar_button(plus_icon(), "Connect over SSH", move || {
@@ -180,8 +180,8 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                         .gap(px(7.0))
                         .px(px(7.0))
                         .rounded(px(6.0))
-                        .hover(|style| style.bg(color(39, 47, 59)))
-                        .focus_visible(|style| style.bg(color(59, 73, 96)))
+                        .hover(|style| style.bg(colors::HOVER))
+                        .focus_visible(|style| style.bg(colors::FOCUS))
                         .child(
                             view()
                                 .size(px(6.0))
@@ -189,11 +189,11 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                                 .rounded_full()
                                 .bg(move || {
                                     if connected.get() {
-                                        color(144, 173, 148)
+                                        AdaptiveColor::rgb(0x517c61, 0x90ad94)
                                     } else if error.with(Option::is_some) {
-                                        color(213, 127, 140)
+                                        AdaptiveColor::rgb(0xa44151, 0xd57f8c)
                                     } else {
-                                        color(100, 110, 125)
+                                        AdaptiveColor::rgb(0x667588, 0x646e7d)
                                     }
                                 }),
                         )
@@ -204,7 +204,7 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                                 .truncate()
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color(181, 192, 208)),
+                                .text_color(colors::SECONDARY),
                         )
                         .child(when(
                             || !settings().frontend.is_tui(),
@@ -212,7 +212,7 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                                 text(move || if expanded.get() { "▾" } else { "▸" })
                                     .flex_shrink_0()
                                     .text_size(px(13.0))
-                                    .text_color(color(138, 151, 170))
+                                    .text_color(colors::MUTED)
                             },
                         )),
                 )
@@ -260,7 +260,7 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                                 })
                                 .number_of_lines(2)
                                 .text_size(px(11.0))
-                                .text_color(color(158, 171, 190)),
+                                .text_color(colors::MUTED),
                             )
                             .child(dynamic(move || {
                                 machine.with(|machine| {
@@ -345,13 +345,13 @@ fn terminal_row(
         .on_press(move || state.attach(target.clone()))
         .bg(move || {
             if selected.get() {
-                color(50, 62, 81)
+                colors::SELECTED
             } else {
-                color(27, 31, 39)
+                colors::SIDEBAR
             }
         })
-        .hover(|style| style.bg(color(44, 54, 70)))
-        .focus_visible(|style| style.bg(color(59, 73, 96)))
+        .hover(|style| style.bg(colors::HOVER))
+        .focus_visible(|style| style.bg(colors::FOCUS))
         .rounded(px(7.0))
         .flex_row()
         .items_center()
@@ -372,9 +372,9 @@ fn terminal_row(
                 .text_size(px(13.0))
                 .text_color(move || {
                     if selected.get() {
-                        color(242, 246, 253)
+                        colors::TEXT
                     } else {
-                        color(202, 212, 227)
+                        AdaptiveColor::rgb(0x344154, 0xcad4e3)
                     }
                 }),
         )
@@ -405,8 +405,8 @@ fn sidebar_button(
         .items_center()
         .justify_center()
         .rounded(px(6.0))
-        .hover(|style| style.bg(color(44, 54, 70)))
-        .focus_visible(|style| style.bg(color(59, 73, 96)))
+        .hover(|style| style.bg(colors::HOVER))
+        .focus_visible(|style| style.bg(colors::FOCUS))
         .child(face.into_element())
 }
 
@@ -421,14 +421,14 @@ pub(super) fn button_width() -> f32 {
 fn button_text(label: &'static str) -> Text {
     text(label)
         .text_size(px(12.0))
-        .text_color(color(193, 205, 222))
+        .text_color(colors::SECONDARY)
 }
 
 fn plus_icon() -> impl IntoElement {
     if settings().frontend.is_tui() {
         return text("+").into_element();
     }
-    let stroke = color(224, 233, 246);
+    let stroke = colors::TEXT;
     view()
         .relative()
         .size(px(10.0))

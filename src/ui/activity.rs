@@ -33,16 +33,16 @@ impl Activity {
         }
     }
 
-    pub(super) fn color(self) -> Hsla {
-        rgb(match self {
-            Self::Unreported => 0x666c76,
-            Self::Idle => 0x89a491,
-            Self::Working => 0x79b8dd,
-            Self::Blocked => 0xe0b575,
-            Self::Done => 0x95c7a4,
-            Self::Error => 0xe68c96,
-        })
-        .into()
+    pub(super) fn color(self) -> AdaptiveColor {
+        let (light, dark) = match self {
+            Self::Unreported => (0x596778, 0x666c76),
+            Self::Idle => (0x415e4d, 0x89a491),
+            Self::Working => (0x235d7b, 0x79b8dd),
+            Self::Blocked => (0x794c11, 0xe0b575),
+            Self::Done => (0x2e6244, 0x95c7a4),
+            Self::Error => (0x9a394b, 0xe68c96),
+        };
+        AdaptiveColor::rgb(light, dark)
     }
 }
 

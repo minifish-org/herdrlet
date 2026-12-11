@@ -8,7 +8,7 @@ use crate::{
     wire::{Endpoint, local_core_executable, start_local_core},
 };
 
-use super::{WindowState, color, settings, title_bar_height};
+use super::{WindowState, colors, settings, title_bar_height};
 
 #[cfg(all(feature = "mobile", target_vendor = "apple"))]
 use crate::wire::mobile::{confirm_host_key, probe_host, public_key, ssh_target_valid};
@@ -603,8 +603,8 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         .h(px(if mobile { 44.0 } else { 38.0 }))
         .px(px(10.0))
         .rounded(px(7.0))
-        .bg(color(35, 42, 53))
-        .text_color(color(235, 240, 248));
+        .bg(colors::FIELD)
+        .text_color(colors::TEXT);
     let address = if mobile {
         address
             .auto_correct(false)
@@ -634,7 +634,7 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
             text("Connect over SSH")
                 .text_size(px(17.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(235, 240, 248)),
+                .text_color(colors::TEXT),
         )
         .child(address);
     #[cfg(all(feature = "mobile", target_vendor = "apple"))]
@@ -643,7 +643,7 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         move || {
             text(move || setup.mobile_notice.get())
                 .text_size(px(12.0))
-                .text_color(color(193, 205, 222))
+                .text_color(colors::SECONDARY)
         },
     ));
     view()
@@ -653,7 +653,7 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         .px(px(24.0))
         .items_center()
         .justify_center()
-        .bg(color(22, 25, 34))
+        .bg(colors::BACKGROUND)
         .child(
             form.child(
                 actions.child(action("Cancel", cancel)).child(
@@ -679,12 +679,8 @@ fn action(label: &'static str, press: impl Fn() + 'static) -> View {
         .items_center()
         .justify_center()
         .rounded(px(7.0))
-        .bg(color(43, 52, 67))
-        .hover(|style| style.bg(color(56, 68, 85)))
-        .focus_visible(|style| style.bg(color(59, 73, 96)))
-        .child(
-            text(label)
-                .text_size(px(13.0))
-                .text_color(color(231, 237, 245)),
-        )
+        .bg(colors::CONTROL)
+        .hover(|style| style.bg(colors::HOVER))
+        .focus_visible(|style| style.bg(colors::FOCUS))
+        .child(text(label).text_size(px(13.0)).text_color(colors::TEXT))
 }

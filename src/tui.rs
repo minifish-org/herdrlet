@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+pub(crate) mod clipboard;
+
 use std::{
     cell::RefCell,
     io::{self, IsTerminal},
@@ -15,13 +18,14 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use nsh_core::geometry::px;
+use nsh_core::{geometry::px, platform::ColorScheme};
 use nsh_platform_tui::{
     App, AppOptions, AppView, CellSize, Input, Modifiers, MouseButton, MouseInput, MouseKind, Root,
     RunEvent, run_app,
 };
 use ratatui_core::terminal::Terminal;
 use ratatui_crossterm::CrosstermBackend;
+use terminal_colorsaurus::{QueryOptions, ThemeMode, theme_mode};
 
 pub(crate) fn run() -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -32,8 +36,21 @@ pub(crate) fn run() -> io::Result<()> {
     }
 
     let mut options = AppOptions::default();
+    #[cfg(target_os = "macos")]
+    {
+        options.clipboard = Some(std::sync::Arc::new(clipboard::MacClipboard));
+    }
     // One Ghostty row maps to one row in the outer terminal.
     options.cells = CellSize::new(px(8.0), px(18.0)).map_err(io::Error::other)?;
+    // Probe before the input loop owns the terminal, then let it draw its own default colors.
+    let mut query = QueryOptions::default();
+    query.timeout = Duration::from_millis(100);
+    if let Ok(appearance) = theme_mode(query) {
+        options.capabilities.background = match appearance {
+            ThemeMode::Light => ColorScheme::Light,
+            ThemeMode::Dark => ColorScheme::Dark,
+        };
+    }
     let mut view = AppView::new(options);
     let failure = Rc::new(RefCell::new(None));
     let reported = failure.clone();

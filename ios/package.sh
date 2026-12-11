@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-    printf '%s\n' 'Usage: sh ios/package.sh simulator | device IDENTITY PROFILE' >&2
+    printf '%s\n' 'Usage: sh ios/package.sh simulator | device IDENTITY PROFILE | store IDENTITY PROFILE' >&2
     exit 2
 }
 
@@ -13,7 +13,7 @@ case "${1-}" in
         platform=iPhoneSimulator
         target=aarch64-apple-ios-sim
         ;;
-    device)
+    device|store)
         [ "$#" -eq 3 ] || usage
         sdk=iphoneos
         platform=iPhoneOS
@@ -21,6 +21,12 @@ case "${1-}" in
         identity=$2
         profile="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
         [ -f "$profile" ] || usage
+        if [ "$1" = store ]; then
+            case "$identity" in
+                'Apple Distribution: '*) ;;
+                *) printf '%s\n' 'Store packaging requires an Apple Distribution identity.' >&2; exit 2 ;;
+            esac
+        fi
         ;;
     *) usage ;;
 esac
@@ -32,6 +38,35 @@ minimum=$(plutil -extract MinimumOSVersion raw ios/Info.plist)
 bundle_id=$(plutil -extract CFBundleIdentifier raw ios/Info.plist)
 mkdir -p target
 stage=$(mktemp -d "$(pwd)/target/ios-${1}.XXXXXX")
+
+if [ "$1" != simulator ]; then
+    decoded="$stage/profile.plist"
+    security cms -D -i "$profile" -o "$decoded"
+    prefix=$(plutil -extract ApplicationIdentifierPrefix.0 raw "$decoded")
+    team=$(plutil -extract TeamIdentifier.0 raw "$decoded")
+    app_id="$prefix.$bundle_id"
+    allowed_app=$(plutil -extract Entitlements.application-identifier raw "$decoded")
+    debug=$(plutil -extract Entitlements.get-task-allow raw "$decoded" 2>/dev/null || true)
+    if [ "$allowed_app" != "$app_id" ] && [ "$allowed_app" != "$prefix.*" ]; then
+        printf 'The provisioning profile does not cover %s\n' "$bundle_id" >&2
+        exit 1
+    fi
+    entitlements="$stage/entitlements.plist"
+    plutil -create xml1 "$entitlements"
+    plutil -insert application-identifier -string "$app_id" "$entitlements"
+    plutil -insert 'com\.apple\.developer\.team-identifier' -string "$team" "$entitlements"
+    plutil -insert keychain-access-groups -json "[\"$app_id\"]" "$entitlements"
+    if [ "$1" = store ]; then
+        beta=$(plutil -extract Entitlements.beta-reports-active raw "$decoded" 2>/dev/null || true)
+        if [ "$allowed_app" != "$app_id" ] || [ "$beta" != true ] || [ "$debug" = true ]; then
+            printf 'Use an explicit App Store Connect profile for %s.\n' "$bundle_id" >&2
+            exit 1
+        fi
+        plutil -insert beta-reports-active -bool true "$entitlements"
+    elif [ "$debug" = true ]; then
+        plutil -insert get-task-allow -bool true "$entitlements"
+    fi
+fi
 
 if [ "$1" = simulator ]; then
     # Xcode embeds simulated entitlements in Mach-O so Keychain can identify the app.
@@ -51,37 +86,53 @@ else
 fi
 
 app="$stage/herdrlet.app"
-mkdir "$app"
+if [ "$1" = store ]; then
+    app="$stage/Payload/herdrlet.app"
+fi
+mkdir -p "$app"
 cp "target/$target/release/herdrlet" "$app/herdrlet"
 cp ios/Info.plist "$app/Info.plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Info.plist"
 plutil -insert CFBundleVersion -string "${HERDRLET_IOS_BUILD_NUMBER:-1}" "$app/Info.plist"
 plutil -insert CFBundleSupportedPlatforms -json "[\"$platform\"]" "$app/Info.plist"
 
-if [ "$1" = device ]; then
+catalog="$stage/Assets.xcassets"
+iconset="$catalog/AppIcon.appiconset"
+mkdir -p "$iconset"
+# App Store icons require an opaque RGB rendition.
+xcrun pngcrush -q -c 2 assets/herdrlet-icon.png "$iconset/AppIcon.png" >&2
+cat > "$iconset/Contents.json" <<'EOF'
+{
+  "images": [{"filename": "AppIcon.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}],
+  "info": {"author": "xcode", "version": 1}
+}
+EOF
+icon_info="$stage/AppIcon-Info.plist"
+xcrun --sdk "$sdk" actool "$catalog" --compile "$app" \
+    --platform "$sdk" --minimum-deployment-target "$minimum" \
+    --target-device iphone --target-device ipad --app-icon AppIcon \
+    --output-partial-info-plist "$icon_info" --output-format human-readable-text \
+    --errors --warnings >&2
+/usr/libexec/PlistBuddy -c "Merge \"$icon_info\"" "$app/Info.plist" >&2
+
+if [ "$1" != simulator ]; then
     cp "$profile" "$app/embedded.mobileprovision"
     plutil -insert UIRequiredDeviceCapabilities -json '["arm64"]' "$app/Info.plist"
-    decoded="$stage/profile.plist"
-    security cms -D -i "$profile" -o "$decoded"
-    prefix=$(plutil -extract ApplicationIdentifierPrefix.0 raw "$decoded")
-    team=$(plutil -extract TeamIdentifier.0 raw "$decoded")
-    app_id="$prefix.$bundle_id"
-    allowed_app=$(plutil -extract Entitlements.application-identifier raw "$decoded")
-    if [ "$allowed_app" != "$app_id" ] && [ "$allowed_app" != "$prefix.*" ]; then
-        printf 'The provisioning profile does not cover %s\n' "$bundle_id" >&2
-        exit 1
-    fi
-    entitlements="$stage/entitlements.plist"
-    plutil -create xml1 "$entitlements"
-    plutil -insert application-identifier -string "$app_id" "$entitlements"
-    plutil -insert 'com\.apple\.developer\.team-identifier' -string "$team" "$entitlements"
-    plutil -insert keychain-access-groups -json "[\"$app_id\"]" "$entitlements"
-    if [ "$(plutil -extract Entitlements.get-task-allow raw "$decoded" 2>/dev/null || true)" = true ]; then
-        plutil -insert get-task-allow -bool true "$entitlements"
-    fi
-    codesign --force --sign "$identity" --entitlements "$entitlements" "$app"
+    codesign --force --sign "$identity" --timestamp=none --entitlements "$entitlements" "$app"
 else
     codesign --force --sign - "$app"
 fi
 codesign --verify --strict "$app"
-printf '%s\n' "$app"
+if [ "$1" = store ]; then
+    plutil -extract DeveloperCertificates.0 raw "$decoded" | base64 -D > "$stage/profile.der"
+    codesign --display --extract-certificates "$stage/signer" "$app" >&2
+    if ! cmp -s "$stage/profile.der" "$stage/signer0"; then
+        printf '%s\n' 'The signing identity does not match the profile certificate.' >&2
+        exit 1
+    fi
+    ipa="$stage/herdrlet.ipa"
+    ditto -c -k --norsrc --keepParent "$stage/Payload" "$ipa"
+    printf '%s\n' "$ipa"
+else
+    printf '%s\n' "$app"
+fi

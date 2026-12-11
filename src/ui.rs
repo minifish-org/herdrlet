@@ -2,6 +2,7 @@ mod activity;
 mod connection;
 #[cfg(feature = "mobile")]
 mod mobile;
+mod palette;
 mod sidebar;
 mod terminal_tools;
 #[cfg(feature = "tui")]
@@ -30,7 +31,7 @@ use nsh_ghostty::{
 };
 use tokio::{runtime::Handle, sync::oneshot};
 
-use self::{connection::ConnectionSetup, sidebar::terminal_sidebar};
+use self::{connection::ConnectionSetup, palette as colors, sidebar::terminal_sidebar};
 
 use crate::{
     Frontend,
@@ -85,6 +86,13 @@ enum FeedEvent {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    #[cfg(all(target_os = "macos", feature = "desktop"))]
+    if !settings().frontend.is_tui() && crate::desktop::update_assets().is_some() {
+        use nsh_core::runtime::{UpdatePromptOptions, prompt_for_update};
+        spawn(prompt_for_update(
+            UpdatePromptOptions::default().quiet(true),
+        ));
+    }
     let feeding = signal(false);
     let content = move || {
         client_window()
@@ -122,6 +130,8 @@ struct Viewer {
     attachment: Attachment,
     grid_wait: Option<(Grid, Instant)>,
     focus_on_attach: bool,
+    #[cfg(all(target_os = "macos", feature = "tui"))]
+    clipboard: Option<Box<crate::tui::clipboard::ClipboardOutput>>,
 }
 
 struct PendingLaunch {
@@ -232,6 +242,9 @@ impl WindowState {
         // the first paint is decoded at the requested geometry.
         self.screen_grid.set(Some(grid));
         self.viewer.replace(Some(Viewer {
+            #[cfg(all(target_os = "macos", feature = "tui"))]
+            clipboard: (settings().frontend.is_tui() && matches!(target.host, Host::Ssh(_)))
+                .then(Box::default),
             attachment: Attachment::start(
                 &settings().runtime,
                 endpoint,
@@ -431,6 +444,12 @@ impl WindowState {
                         }
                     }
                     Ok(ViewerEvent::Output(bytes)) => {
+                        #[cfg(all(target_os = "macos", feature = "tui"))]
+                        if let Some(text) =
+                            viewer.clipboard.as_mut().and_then(|clip| clip.feed(&bytes))
+                        {
+                            drop(set_clipboard(text));
+                        }
                         if first_output {
                             // NSH delivers these markers and child Data events in emission order.
                             cx.emit(FeedEvent::Feeding(true));
@@ -646,7 +665,7 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         .relative()
         .flex_1()
         .flex_row()
-        .bg(color(22, 25, 34))
+        .bg(colors::BACKGROUND)
         .on_layout(move |bounds: &Bounds<Points>| window_width.set(bounds.size.width.0))
         .child(when(sidebar_open, move || {
             terminal_sidebar(
@@ -686,7 +705,7 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
     if mobile {
         view()
             .flex_1()
-            .bg(color(22, 25, 34))
+            .bg(colors::BACKGROUND)
             .pt(|| safe_area().top)
             .pr(|| safe_area().right)
             .pb(|| safe_area().bottom.max(keyboard_height()))
@@ -717,7 +736,7 @@ fn window_header(
 ) -> View {
     let mobile = settings().frontend.is_mobile();
     let narrow_mobile = move || mobile && !sidebar_fits.get();
-    let stroke = color(156, 168, 187);
+    let stroke = colors::MUTED;
     view()
         .absolute()
         .top(px(0.0))
@@ -765,8 +784,8 @@ fn window_header(
                     .items_center()
                     .justify_center()
                     .rounded(px(6.0))
-                    .hover(|style| style.bg(color(44, 54, 70)))
-                    .focus_visible(|style| style.bg(color(59, 73, 96)))
+                    .hover(|style| style.bg(colors::HOVER))
+                    .focus_visible(|style| style.bg(colors::FOCUS))
                     .child(dynamic(move || {
                         if narrow_mobile() {
                             text(if sidebar_open.get() { "›" } else { "‹" })
@@ -871,7 +890,7 @@ fn terminal_panel(
                                     }
                                 })
                                 .text_size(px(14.0))
-                                .text_color(color(188, 198, 211)),
+                                .text_color(colors::SECONDARY),
                             )
                     },
                 )),
@@ -902,7 +921,7 @@ fn terminal_panel(
                         .flex_1()
                         .when(tui, |notice| notice.min_w(px(0.0)))
                         .text_size(px(12.0))
-                        .text_color(color(181, 192, 208))
+                        .text_color(colors::SECONDARY)
                     },
                 ))
                 .when(tui, |footer| {
@@ -911,7 +930,7 @@ fn terminal_panel(
                             .flex_shrink_0()
                             .ml(px(8.0))
                             .text_size(px(12.0))
-                            .text_color(color(158, 171, 190)),
+                            .text_color(colors::MUTED),
                     )
                 }),
         )
@@ -998,7 +1017,7 @@ fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bo
         .key(generation.to_string())
         .component_ref(&state.terminal)
         .renderer(TerminalRendererMode::Canvas)
-        .theme(TerminalThemeName::GhosttyDark)
+        .theme(TerminalThemeName::Auto)
         .font_family(FONT)
         .font_size(px(FONT_SIZE))
         .line_height(px(LINE_HEIGHT))
@@ -1048,8 +1067,4 @@ fn pane_size(state: WindowState, horizontal: bool) -> Points {
     } else {
         px(LINE_HEIGHT * (f32::from(grid.rows) + extra))
     }
-}
-
-fn color(r: u8, g: u8, b: u8) -> Hsla {
-    rgb(u32::from_be_bytes([0, r, g, b])).into()
 }

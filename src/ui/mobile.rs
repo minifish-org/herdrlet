@@ -5,7 +5,7 @@ use nsh_ghostty::GhosttyTerminalApi;
 
 use crate::hosts::Host;
 
-use super::{TerminalTarget, WindowState, color};
+use super::{TerminalTarget, WindowState, colors};
 
 #[derive(Clone, Copy)]
 pub(super) struct Session {
@@ -165,10 +165,6 @@ fn key(label: &'static str, description: &'static str, press: impl Fn() + 'stati
         .items_center()
         .justify_center()
         .rounded(px(6.0))
-        .bg(color(33, 39, 51))
-        .child(
-            text(label)
-                .text_size(px(12.0))
-                .text_color(color(225, 230, 240)),
-        )
+        .bg(colors::CONTROL)
+        .child(text(label).text_size(px(12.0)).text_color(colors::TEXT))
 }
