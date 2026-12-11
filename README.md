@@ -47,7 +47,9 @@ Click **+** beside a machine’s name to start a shell in that machine’s home 
 
 Choose a terminal in the sidebar. It opens ready for input, using the terminal pane’s size. Switching terminals or closing the client keeps the program running.
 
-On macOS, drag to select terminal text, then press ⌘C. Hold Shift while dragging when the terminal program handles the mouse itself.
+In the Mac GUI, drag to select terminal text, then press ⌘C. Hold Shift while dragging when the terminal program handles the mouse itself. Programs attached over SSH can send text to the Mac clipboard using OSC 52.
+
+In the Mac GUI, press ⌘F to search the terminal and its retained history. Use Return or ⌘G for the next match, Shift+Return or ⇧⌘G for the previous match, and Escape in the find field to close it. ⌘A selects the active screen and its scrollback. In an alternate-screen program it selects the alternate screen. Right-click for Copy, Paste, Select All, Find, and scroll actions. Hold Shift for the menu when the program captures the mouse.
 
 | Action | macOS | Linux desktop | TUI |
 | --- | --- | --- | --- |
@@ -131,7 +133,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 - Cargo resolves the NSH 0.7.0 runtime with its 0.7.2 proc macro crate (commit `0c29b5e`). The desktop uses the upstream `GhosttyTerminal` with its Canvas renderer. The TUI uses the same libghostty-vt through `nsh-ghostty`'s provider with NSH's cell-based terminal view. The desktop widget's hidden input field and Canvas background did not work in the pinned TUI backend. Both paths feed raw bytes through `write_bytes`, with no local terminal process.
 - The vendored `nsh-ghostty` ends terminal drags on mouse release or pointer cancellation. On iOS, the terminal forwards software Return through Ghostty's key encoder and keeps the keyboard open.
 - Sheprd's Apache-2.0 client exposes raw attachments. Its crate manifest depends unconditionally on `sheprd-terminal`, which in turn builds `alacritty_terminal`. herdrlet uses a small transport for the published generation 1 protocol instead. [Sheprd client at `3f7b25d`](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-core-client/Cargo.toml), [terminal dependency](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-terminal/Cargo.toml)
-- The viewer consumes Herdr's initial ANSI paint and its subsequent raw stream in order. It requests up to 200 lines of history. The first paint carries reconstructed text, modes, and cursor. Core 0.1.23 forwards live Kitty Graphics bytes but its first paint does not replay images. A controlling viewer relies on its current window grid, so only one viewer should actively control the terminal when matching screen geometry matters. [Herdr protocol](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/README.md)
+- The viewer consumes Herdr's initial ANSI paint and its subsequent raw stream in order. The Mac GUI requests up to 2,000 lines of history. Other frontends request up to 200 lines. The first paint carries reconstructed text, modes, and cursor. Core 0.1.23 writes replayed soft wraps as line breaks and forwards Kitty images during live viewing. Previously drawn images are absent from its first paint. A controlling viewer relies on its current window grid, so only one viewer should actively control the terminal when matching screen geometry matters. [Herdr protocol](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/README.md)
 - The local path opens the existing socket directly. Herdr's macOS app connection path can perform its own login-session handover. Direct dialing avoids that lifecycle behavior. The loopback SSH test used the published `hc connect` command. [macOS connector source](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/crates/herdr-core/src/platform/macos_session.rs)
 
 ## Checks
@@ -168,8 +170,8 @@ Tested on an Apple M4 with 16 GB RAM, macOS 27.2.1, Rust 1.97.0 and `hc 0.1.23`.
 | --- | --- | --- |
 | A1 | PASS | `cargo build --locked` and `cargo run --locked` with the disposable `HC_SOCKET` opened a native AppKit window. On a fresh socket, **This Mac** offered **Start hc**. That button started the disposable Core, and closing the window left it running. |
 | A2 | PASS | Created a shell with `hc run --bg`, listed it in the window, attached, typed a `printf` command and copied a known marker from the Ghostty view. The same output was available through `hc read`. Clicking a sidebar row focused that terminal for input, and ⌘N started zsh 5.9 in the fixture home. |
-| A3 | PARTIAL | Native selection, copy, paste, committed Chinese text and emoji passed. Resizing the window changed Herdr's grid from 117×30 to 99×24. The pinned Ghostty frame probe verified truecolor RGB(17,34,51), wide glyphs, cursor addressing and alternate screen. A system IME composition session and native live Kitty image display were **NOT RUN**. |
-| A4 | PARTIAL | Codex 0.174.0-alpha.17 opened its slash menu and responded to Down. Claude Code 2.1.158 responded to theme selection and advanced to login. Pi 1.6.0 opened the slash menu and responded to Down. Each used the real hc runtime and the herdrlet attachment worker. Model responses and tool approvals were **NOT RUN**. |
+| A3 | PASS | Native selection, copy, paste, Chinese input and emoji passed. Resizing the window changed the grid from 117×30 to 99×24. The pinned Ghostty frame probe verified truecolor RGB(17,34,51), wide glyphs and cursor addressing. The 85×32 comparison below covers history, clipboard, IME, Vim's alternate screen and Kitty graphics, including the limits of Core's initial paint. |
+| A4 | PARTIAL | Codex 0.176.0-alpha.10 copied a selected draft with Ctrl+C and Pi 1.6.0 copied selected text on mouse release. Both gestures wrote the expected text to the Mac clipboard from a local Mac Core and from a Debian Core over OpenSSH. The fixtures used an unsubmitted draft and a replayed synthetic session. Claude Code 2.1.158 responded to theme selection and advanced to login in the earlier test. Model responses and tool approvals were **NOT RUN**. |
 | A5 | PASS | Window close exited herdrlet. The disposable terminal stayed at `t1`, PID 34806. The ticker advanced from 000060 to 000061 while closed. The reopened native view recovered the earlier marker and ticks through 000066. |
 | A6 | PASS | Reattached to the same 80×24 alternate-screen terminal after its output changed. The native view copied `recovered-alt` and placed the next byte to yield `recovered-altZ`. The reference `hc attach --observe --history 30` reproduced the hidden primary screen, alternate content and cursor at row 1, column 15 after `Z`. |
 | A7 | PASS | First launch connected directly to a separate Linux host over SSH with Core 0.1.22. The disposable terminal returned the remote hostname and `/tmp`, kept running while the window was closed, and accepted more input on the same PID after the app restored its saved target. Loopback tests also verified switching between saved local and SSH targets, host-key rejection, and authentication failure. |
@@ -182,6 +184,34 @@ In the sidebar test, real OSC 7501 updates showed all five reported states and c
 The grouped sidebar test opened a local Core and an independent SSH Core at once. Both had a terminal with the same name and ID. Switching between them delivered input to the selected Core. Each group’s **+** opened a shell in that host’s home. Closing and reopening herdrlet restored both groups and preserved all six terminal processes.
 
 A native test selected a terminal row and sent its first typed input exactly once. A real foreground program and directory changes updated the display name.
+
+The Mac GUI's next and previous search actions moved between three results. The context menu scrolled to the beginning, copied a selection from the alternate screen, and pasted a UTF-8 marker into a disposable PTY.
+
+#### Same-grid comparison
+
+Herdrlet and Herdr.app 0.1.21 attached to the same two disposable terminals on `hc 0.1.23`. For each terminal, `hc get` confirmed the same process and an 85×32 grid. The read-only reference used `hc attach --observe --history 2000`.
+
+| Case | Observed result |
+| --- | --- |
+| History and Find | Both GUIs found the marker on row 7 of a 320-row fixture. Typing the query immediately after ⌘F in herdrlet entered the entire query into Find and wrote zero bytes to the PTY. Escape returned focus to the terminal. |
+| Clipboard | Both GUIs copied the three historical markers, Chinese text and emoji. Pasting the same two-line Unicode text produced identical 47-byte captures, including one pair of bracketed-paste delimiters. Herdrlet copied a live line spanning several screen rows as one line. |
+| Simplified Pinyin | Both GUIs used the macOS input source to compose `nihao` and shorten the marked text with Backspace. The PTY received zero bytes until confirming `你好`, which produced six UTF-8 bytes once. Escape cancelled a second composition without sending bytes. A separate herdrlet test confirmed that Backspace after committing `你好` in Vim insert mode produced `你`. |
+| Vim alternate screen | Both GUIs restored the alternate screen with the cursor at row 2, column 9. Copying the screen excluded the hidden primary-screen marker. The reference stream replayed the primary screen, entered the alternate screen and restored the same cursor position. |
+| Wrapped history on reattach | The reference stream contained three explicit line breaks within a single historical fixture line. Herdrlet copied the line with breaks at exactly those positions after reattaching. |
+| Kitty graphics | Both GUIs displayed all four quadrants of the live image and each acknowledged image 311 exactly once. On reattach, both restored the surrounding text. The reference initial paint contained the text and omitted the Kitty image data. |
+
+To reproduce the IME check, run this in the disposable shell and select Pinyin in macOS.
+
+```sh
+(
+    saved=$(stty -g)
+    trap 'stty "$saved"' EXIT
+    stty -icanon -echo min 1 time 0
+    cat
+)
+```
+
+Type `nihao` and verify a candidate appears before any text returns from `cat`. Commit the candidate and check that the committed text appears once. Compose another candidate and cancel with Escape. No additional text should appear. Use Ctrl+C to leave the fixture.
 
 To exercise screen recovery by hand, start the shell fixture, set the client and the reference to the same grid and run a full-screen program such as `vim`. Switch away in herdrlet, advance the full-screen program from the reference client, detach the reference and open the terminal again in herdrlet. For remote verification, use the SSH invocation above with a known test host and run `pwd` and `echo hello` inside a disposable shell. The remote server's own `hc connect` retains its normal daemon startup behavior.
 

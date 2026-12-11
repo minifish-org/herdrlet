@@ -3,6 +3,7 @@ mod connection;
 #[cfg(feature = "mobile")]
 mod mobile;
 mod sidebar;
+mod terminal_tools;
 #[cfg(feature = "tui")]
 mod tui_terminal;
 
@@ -169,6 +170,7 @@ struct WindowState {
     pending_launch: Stored<Option<PendingLaunch>>,
     launching: Signal<bool>,
     terminal: ComponentRef<GhosttyTerminal>,
+    find: terminal_tools::Find,
     #[cfg(feature = "tui")]
     tui_terminal: ComponentRef<nsh_base::Terminal>,
     terminal_grid: Stored<Option<(u64, Grid)>>,
@@ -230,7 +232,17 @@ impl WindowState {
         // the first paint is decoded at the requested geometry.
         self.screen_grid.set(Some(grid));
         self.viewer.replace(Some(Viewer {
-            attachment: Attachment::start(&settings().runtime, endpoint, target.address, grid),
+            attachment: Attachment::start(
+                &settings().runtime,
+                endpoint,
+                target.address,
+                grid,
+                if terminal_tools::enabled() {
+                    2_000
+                } else {
+                    200
+                },
+            ),
             grid_wait: Some((grid, Instant::now() + GRID_TIMEOUT)),
             focus_on_attach,
         }));
@@ -276,6 +288,7 @@ impl WindowState {
     }
 
     fn detach(self, notice: &str) {
+        self.find.reset();
         self.generation
             .update(|value| *value = value.wrapping_add(1));
         self.viewer.replace(None);
@@ -513,6 +526,7 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         pending_launch: stored(None),
         launching: signal(false),
         terminal: component_ref::<GhosttyTerminal>(),
+        find: terminal_tools::Find::new(),
         #[cfg(feature = "tui")]
         tui_terminal: component_ref::<nsh_base::Terminal>(),
         terminal_grid: stored(None),
@@ -614,37 +628,18 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
             state.launch(host);
         }
     });
+    if terminal_tools::enabled() {
+        terminal_tools::bind_keys(state, input_blocked, shortcuts);
+    }
     effect(move || {
         let Some((copy_key, paste_key)) = clipboard_keys else {
             return;
         };
-        if input_blocked.get() {
+        if input_blocked.get() || state.find.focused.get() || state.find.focus_pending.get() {
             return;
         }
-        on_key_with(copy_key, shortcuts, move |_| {
-            if let Some(api) = state.terminal.api::<GhosttyTerminalApi>() {
-                let selection = api.selection_text();
-                if !selection.is_empty() {
-                    drop(set_clipboard(selection));
-                }
-            }
-        });
-        on_key_with(paste_key, shortcuts, move |_| {
-            if !state.attached.get_untracked() {
-                return;
-            }
-            let generation = state.generation.get_untracked();
-            let clip = clipboard_string();
-            spawn(async move {
-                let text = clip.await;
-                if let Some(api) = state.terminal.api::<GhosttyTerminalApi>()
-                    && state.attached.get_untracked()
-                    && state.generation.get_untracked() == generation
-                {
-                    api.paste(text);
-                }
-            });
-        });
+        on_key_with(copy_key, shortcuts, move |_| terminal_tools::copy(state));
+        on_key_with(paste_key, shortcuts, move |_| terminal_tools::paste(state));
     });
 
     let body = view()
@@ -802,6 +797,7 @@ fn terminal_panel(
     sidebar_open: Memo<bool>,
 ) -> impl IntoElement {
     let tui = settings().frontend.is_tui();
+    let find_open = move || terminal_tools::enabled() && state.find.open.get();
     view()
         .flex_1()
         .min_w(px(0.0))
@@ -883,25 +879,32 @@ fn terminal_panel(
         .child(
             view()
                 .min_h(px(23.0))
+                .when(terminal_tools::enabled(), |footer| footer.h(px(27.0)))
                 .flex_row()
                 .items_center()
-                .child(
-                    text(move || {
-                        let notice = state.notice.get();
-                        if notice.is_empty()
-                            && !sidebar_open.get()
-                            && let Some(target) = state.selected.get()
-                            && let Some(machine) = state.setup.machine(&target.host)
-                        {
-                            return machine.label();
-                        }
-                        notice
-                    })
-                    .flex_1()
-                    .when(tui, |notice| notice.min_w(px(0.0)))
-                    .text_size(px(12.0))
-                    .text_color(color(181, 192, 208)),
-                )
+                .when(terminal_tools::enabled(), |footer| {
+                    footer.child(terminal_tools::find_bar(state))
+                })
+                .child(when(
+                    move || !find_open(),
+                    move || {
+                        text(move || {
+                            let notice = state.notice.get();
+                            if notice.is_empty()
+                                && !sidebar_open.get()
+                                && let Some(target) = state.selected.get()
+                                && let Some(machine) = state.setup.machine(&target.host)
+                            {
+                                return machine.label();
+                            }
+                            notice
+                        })
+                        .flex_1()
+                        .when(tui, |notice| notice.min_w(px(0.0)))
+                        .text_size(px(12.0))
+                        .text_color(color(181, 192, 208))
+                    },
+                ))
                 .when(tui, |footer| {
                     footer.child(
                         text("F10 Exit")
@@ -951,7 +954,8 @@ fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bo
             return;
         }
         let automatic = feeding.get_untracked();
-        if !automatic && input_blocked.get_untracked() {
+        if !automatic && (input_blocked.get_untracked() || state.find.focus_pending.get_untracked())
+        {
             return;
         }
         let bytes = data.as_bytes();
@@ -1000,11 +1004,32 @@ fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bo
         .line_height(px(LINE_HEIGHT))
         .padding(px(0.0))
         .auto_detect_links(false)
-        .clipboard_write(false)
+        .clipboard_write(move || {
+            cfg!(target_os = "macos")
+                && state.selected.with(|selected| {
+                    selected
+                        .as_ref()
+                        .is_some_and(|target| matches!(target.host, Host::Ssh(_)))
+                })
+        })
+        .on_clipboard_write(move |text: &SharedString| {
+            if state.generation.get_untracked() == generation && state.attached.get_untracked() {
+                drop(set_clipboard(text.to_string()));
+            }
+        })
         .w(width)
         .h(height)
         .flex_shrink(0.0)
         .on_data(on_data)
+        .when(terminal_tools::enabled(), |terminal| {
+            terminal.on_context_menu(move |event: &GhosttyTerminalEvent| {
+                if !input_blocked.get_untracked()
+                    && let GhosttyTerminalEvent::ContextMenu(_, _, selection) = event
+                {
+                    terminal_tools::open_menu(state, generation, !selection.is_empty());
+                }
+            })
+        })
         .on_resize(move |event: &GhosttyTerminalEvent| {
             if let GhosttyTerminalEvent::Resize(cols, rows) = *event {
                 on_grid(cols, rows);
