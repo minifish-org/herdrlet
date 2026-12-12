@@ -981,12 +981,11 @@ fn terminal_choices(list: &Listing) -> impl Iterator<Item = (&Terminal, String)>
 }
 
 fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bool>) -> AnyElement {
-    // Each attachment gets its own native IME field. An emulator reset clears
-    // Ghostty's text tracker but leaves the mounted input's old text intact.
+    // A pending native input composition belongs to its original attachment.
     let generation = state.generation.get();
     let width = move || pane_size(state, true);
     let height = move || pane_size(state, false);
-    let on_data = move |data: &SharedString| {
+    let on_data = move |bytes: &[u8]| {
         if state.generation.get_untracked() != generation {
             return;
         }
@@ -995,7 +994,6 @@ fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bo
         {
             return;
         }
-        let bytes = data.as_bytes();
         if bytes.len() > 256 * 1024 {
             if state.attached.get_untracked() {
                 state.notice.set("Terminal input exceeds 256 KiB".into());
@@ -1027,7 +1025,7 @@ fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bo
             width,
             height,
             input_blocked,
-            on_data,
+            move |data: &SharedString| on_data(data.as_bytes()),
             on_grid,
         )
         .into_element();
@@ -1058,7 +1056,7 @@ fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bo
         .w(width)
         .h(height)
         .flex_shrink(0.0)
-        .on_data(on_data)
+        .on_data_bytes(move |bytes: &Vec<u8>| on_data(bytes))
         .when(terminal_tools::enabled(), |terminal| {
             terminal.on_context_menu(move |event: &GhosttyTerminalEvent| {
                 if !input_blocked.get_untracked()
