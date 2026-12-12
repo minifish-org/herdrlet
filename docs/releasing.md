@@ -60,11 +60,26 @@ cargo tree --locked --target aarch64-apple-ios --no-default-features --features 
 ```
 
 ```sh
-HERDRLET_IOS_BUILD_NUMBER=1 sh ios/package.sh store \
+set -eu
+build=1 # Set the next unused number before packaging.
+ipa=$(HERDRLET_IOS_BUILD_NUMBER="$build" sh ios/package.sh store \
   'Apple Distribution: Your Name (TEAMID)' app-store.mobileprovision \
-  THIRD-PARTY-NOTICES-ios.txt
+  THIRD-PARTY-NOTICES-ios.txt)
+check=$(mktemp -d)
+ditto -x -k "$ipa" "$check"
+app="$check/Payload/herdrlet.app"
+codesign --verify --strict "$app"
+test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build"
+uuid=$(dwarfdump --uuid target/aarch64-apple-ios/release/herdrlet | awk '{print $2}')
+test -n "$uuid"
+test "$(dwarfdump --uuid "$app/herdrlet" | awk '{print $2}')" = "$uuid"
+shasum -a 256 "$ipa"
 ```
 
-Upload the IPA to the matching App Store Connect record. Use TestFlight to verify installation and an SSH connection on an iPhone and an iPad. Increment the build number for each upload. For App Review, provide a reachable disposable Herdr Core host and instructions that let the reviewer authorize their device's SSH key. [Upload builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds) · [App Review guidelines](https://developer.apple.com/app-store/review/guidelines/)
+Each run creates a new directory. Upload the exact IPA printed by `shasum` to the matching App Store Connect record. Increment the build number for each upload. [Upload builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds)
+
+Check the build number in TestFlight on iPhone and iPad. Install the app, inspect the Home Screen icon and connect over SSH to a disposable shell. On the software keyboard, type `ls` and tap Backspace twice. Verify the line goes through `l` to empty. Repeat after recalling a command with the up arrow. Long-press terminal output, drag both handles across a line break and use the system menu to copy the selection. Check the pasted text, including wide characters and the line break.
+
+For App Review, provide a reachable disposable Herdr Core host and instructions that let the reviewer authorize their device's SSH key. [App Review guidelines](https://developer.apple.com/app-store/review/guidelines/)
 
 Set the App Store Connect privacy policy URL to the published [privacy policy](privacy.md). Check that the same policy opens from the app. Review the app's privacy declarations and its SSH encryption export information in App Store Connect. [App privacy](https://developer.apple.com/help/app-store-connect/manage-app-information/manage-app-privacy/) · [Export compliance](https://developer.apple.com/help/app-store-connect/manage-app-information/overview-of-export-compliance/)

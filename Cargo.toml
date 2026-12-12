@@ -19,7 +19,7 @@ crossterm = { version = "0.29", features = ["use-dev-tty"], optional = true }
 nsh-base = { version = "=0.7.0", default-features = false }
 nsh-core = "=0.7.0"
 nsh-platform-tui = { version = "=0.7.0", default-features = false, features = ["run-app"], optional = true }
-nsh-ghostty = { git = "https://github.com/minifish-org/nsh-ghostty", rev = "3d86f8c08e65215adf67c198db986848ba84bede", default-features = false }
+nsh-ghostty = { git = "https://github.com/minifish-org/nsh-ghostty", rev = "7105b4223ce4cc78405e8e1766717bf35b0d8408", default-features = false }
 ratatui-core = { version = "0.1.2", optional = true }
 ratatui-crossterm = { version = "0.1.2", optional = true }
 serde = { version = "1", features = ["derive"] }

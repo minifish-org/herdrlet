@@ -865,6 +865,10 @@ fn terminal_panel(
                     move || {
                         scroll().horizontal().h_full().min_w(px(0.0)).child(
                             scroll()
+                                // Let the terminal receive taps that dismiss its selection.
+                                .when(cfg!(target_os = "ios"), |s| {
+                                    s.keyboard_taps(KeyboardTaps::Handled)
+                                })
                                 .w(move || pane_size(state, true))
                                 .h(move || {
                                     px(LINE_HEIGHT
