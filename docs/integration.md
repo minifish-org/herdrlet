@@ -29,7 +29,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 
 | Upstream | Pin | License |
 | --- | --- | --- |
-| NSH Rust APIs, AppKit, UIKit, GTK, and ratatui backends | [0.7.0, `3f8ecd8`](https://github.com/longbridge/nsh/tree/3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359) | Apache-2.0 |
+| NSH Rust APIs, AppKit, UIKit, GTK, and ratatui backends | [0.7.0 with the TUI fix, `a20c552`](https://github.com/minifish-org/nsh/tree/a20c552b0312b573b6bbba038c27a2372dd7ccc9) | Apache-2.0 |
 | nsh-ghostty | [Herdrlet binding, `643240e`](https://github.com/minifish-org/nsh-ghostty/tree/643240ee77ae084b3896ad9e0915397c66f8e428) | Apache-2.0 |
 | libghostty-vt | [1.0.1, `108cacb`](https://github.com/ghostty-org/ghostty/tree/108cacb17ed8990840cd14abfce43d8ed8503ca1) via the `ghostty-vt` and `ghostty-vt-sys` 0.9.0 Rust bindings | MIT upstream, Apache-2.0 bindings |
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
@@ -37,7 +37,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 | Terminal appearance detection | [terminal-colorsaurus 1.0.3](https://docs.rs/terminal-colorsaurus/1.0.3/terminal_colorsaurus/) | MIT or Apache-2.0 |
 | App update verification and installation | [nsh-updater 0.7.2](https://docs.rs/nsh-updater/0.7.2/nsh_updater/) | Apache-2.0 |
 
-- Cargo resolves the NSH 0.7.0 runtime with its 0.7.2 proc macro crate (commit `0c29b5e`). Herdrlet pins an independent Rust binding to NSH and libghostty-vt. One keyed `GhosttyTerminal` consumes the initial paint and ordered output with `write_bytes`. A new attachment gets a fresh terminal, text input, and clipboard policy. Herdrlet owns the connection and flow control. Only Core creates PTYs and owns processes.
+- Cargo resolves one copy of the NSH runtime across Herdrlet and the binding. The published macro and updater crates stay at 0.7.2. Herdrlet pins an independent Rust binding to NSH and libghostty-vt. One keyed `GhosttyTerminal` consumes the initial paint and ordered output with `write_bytes`. A new attachment gets a fresh terminal, text input, and clipboard policy. Herdrlet owns the connection and flow control. Only Core creates PTYs and owns processes.
 - Desktop and iOS use NSH Canvas and native input. One Ghostty render state owns all dirty flags and captures the complete frame at the start of each synchronized update. Cursor position and visibility can change on a clean grid. The TUI uses NSH's terminal widget with the same Ghostty session as its emulator. A bounded window of history keeps NSH at the live rows during page eviction. The existing right margin accommodates the scrollbar.
 - The binding emits user input and automatic replies as separate byte events. Herdrlet uses automatic input when negotiated with Core. Clipboard events come from Ghostty on both paths. Only plain text for the system clipboard is forwarded, with a 96 KiB limit. The Mac GUI enables program writes for SSH sessions and the Mac TUI enables them for local and SSH sessions.
 - Sheprd's Apache-2.0 client exposes raw attachments. Its crate manifest depends unconditionally on `sheprd-terminal`, which in turn builds `alacritty_terminal`. herdrlet uses a small transport for the published generation 1 protocol instead. [Sheprd client at `3f7b25d`](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-core-client/Cargo.toml), [terminal dependency](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-terminal/Cargo.toml)
@@ -56,9 +56,21 @@ cargo build --locked --no-default-features --features tui
 
 The GitHub Actions workflow defines these checks for Apple Silicon macOS and Linux ARM64. It also builds the default desktop and the standalone TUI.
 
+### NSH fork
+
+Herdrlet 0.1.4 pins [our NSH fork](https://github.com/minifish-org/nsh/commit/a20c552b0312b573b6bbba038c27a2372dd7ccc9) on top of [upstream 0.7.0](https://github.com/longbridge/nsh/tree/3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359). Only the TUI backend changes. Component IDs keep increasing when switching terminals. The old view table reserved a full slot for every ID ever seen. The fork keeps views in ID order and frees each entry on deletion. Removing a view from its parent still allows reinsertion.
+
+In a checkout of the fork at `a20c552`, run the regression test with the features used by Herdrlet.
+
+```sh
+cargo test --locked -p nsh-platform-tui --no-default-features --features run-app --lib replacing_views_only_retains_live_nodes
+```
+
+After 500 replacements the table contains two entries, the root and a detached view that can be mounted again. The same test on the parent commit found 1,004 slots. When an upstream release includes this fix, remove both Cargo patch tables together and verify the locked dependency graph and switching behavior again.
+
 ### Independent binding checks
 
-The dependency was fetched from GitHub with an empty Cargo Git cache. Older Herdrlet commits can reference revisions from the retired fork that are absent from the new repository. Use the exact pin in the current `Cargo.toml` and `Cargo.lock` to reproduce these checks.
+These checks used the original NSH 0.7.0 packages before the TUI fix. The binding was fetched from GitHub with an empty Cargo Git cache. Older Herdrlet commits can reference revisions from the retired fork that are absent from the new repository. Use the exact pin in the current `Cargo.toml` and `Cargo.lock` to reproduce these checks.
 
 Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `643240e`.
 
