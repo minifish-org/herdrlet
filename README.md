@@ -10,6 +10,22 @@ herdrlet is an independent project. Your shells and coding agents run on the mac
 | Linux | GTK desktop and GTK-free TUI, tested on Debian 13 ARM64 |
 | iOS and iPadOS 15+ | Experimental SSH client, built from source with Xcode |
 
+## Install on macOS
+
+On an Apple Silicon Mac with macOS 14 or later, install either client or both from the [Minifish Homebrew tap](https://github.com/minifish-org/homebrew-tap).
+
+```sh
+# Desktop app
+brew install --cask minifish-org/tap/herdrlet
+open -a herdrlet
+
+# Terminal client
+brew install --cask minifish-org/tap/herdrlet-tui
+herdrlet-tui
+```
+
+You can also [download the signed and notarized packages](https://github.com/minifish-org/herdrlet/releases/latest). Install [Herdr Core](https://github.com/herdrdev/herdr-core#install) on each machine that runs your terminals. See [Connect and use](#connect-and-use) for local and SSH setup.
+
 ## Build and run
 
 Install Herdr Core on the machines where you want to run terminals. The current client was tested with Herdr Core 0.1.23.

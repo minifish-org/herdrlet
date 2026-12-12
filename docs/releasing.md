@@ -42,13 +42,25 @@ Keep the private key in release signing storage. The app trusts the correspondin
 
 Verify the downloaded archives against `SHA256SUMS`. Extract both, check the executables with `codesign --verify --strict`, check that the license and notices are included, and search the bundled files for private build paths. Open the GUI and run the TUI with a disposable Herdr Core session. When publishing the feed, also verify anonymous download of the manifest, signature, and App ZIP.
 
-Generate the Homebrew formula from the TUI archive and its version-specific release URL. Save the output as `Formula/herdrlet-tui.rb` in the distribution tap to enable installs and upgrades. [Homebrew tap documentation](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap)
+### Homebrew
+
+Generate both casks for [minifish-org/homebrew-tap](https://github.com/minifish-org/homebrew-tap) with `package_dir` set to the directory containing the verified downloads. The archive versions must match `Cargo.toml`. The desktop cask installs the app bundle. The TUI cask links the signed executable with Homebrew's [`binary` stanza](https://docs.brew.sh/Cask-Cookbook#stanza-binary).
 
 ```sh
-tui_archive=$(printf '%s\n' "$package_dir"/herdrlet-tui-v*-macos-arm64.tar.gz)
-version_tag=v$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
-sh scripts/tui-formula.sh "$tui_archive" \
-  "https://github.com/minifish-org/herdrlet/releases/download/$version_tag/${tui_archive##*/}"
+set -eu
+tap_dir=../homebrew-tap
+sh scripts/homebrew-cask.sh "$package_dir"/herdrlet-v*-macos-arm64.zip > "$package_dir/herdrlet.rb"
+sh scripts/homebrew-cask.sh "$package_dir"/herdrlet-tui-v*-macos-arm64.tar.gz > "$package_dir/herdrlet-tui.rb"
+cp "$package_dir/herdrlet.rb" "$package_dir/herdrlet-tui.rb" "$tap_dir/Casks/"
+git -C "$tap_dir" diff -- Casks/herdrlet.rb Casks/herdrlet-tui.rb
+```
+
+Review the versions and SHA-256 hashes, then commit and push both files to the tap. On a clean Mac, verify installation from the public tap and repeat the disposable session checks with the installed clients.
+
+```sh
+brew install --cask minifish-org/tap/herdrlet
+brew install --cask minifish-org/tap/herdrlet-tui
+brew readall minifish-org/tap
 ```
 
 ## iPhone and iPad
