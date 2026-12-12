@@ -2,10 +2,11 @@
 set -eu
 
 usage() {
-    printf '%s\n' 'Usage: sh ios/package.sh simulator | device IDENTITY PROFILE | store IDENTITY PROFILE' >&2
+    printf '%s\n' 'Usage: sh ios/package.sh simulator | device IDENTITY PROFILE | store IDENTITY PROFILE NOTICES_FILE' >&2
     exit 2
 }
 
+notices=
 case "${1-}" in
     simulator)
         [ "$#" -eq 1 ] || usage
@@ -14,7 +15,16 @@ case "${1-}" in
         target=aarch64-apple-ios-sim
         ;;
     device|store)
-        [ "$#" -eq 3 ] || usage
+        if [ "$1" = store ]; then
+            [ "$#" -eq 4 ] || usage
+            if [ ! -f "$4" ] || [ ! -s "$4" ] || [ ! -r "$4" ]; then
+                printf '%s\n' 'Use a readable, nonempty iOS third-party notices file.' >&2
+                exit 2
+            fi
+            notices="$(cd "$(dirname "$4")" && pwd)/$(basename "$4")"
+        else
+            [ "$#" -eq 3 ] || usage
+        fi
         sdk=iphoneos
         platform=iPhoneOS
         target=aarch64-apple-ios
@@ -94,6 +104,11 @@ mkdir -p "$app"
 cp "target/$target/release/herdrlet" "$app/herdrlet"
 prepare_packaged_binary "$app/herdrlet"
 cp ios/Info.plist "$app/Info.plist"
+install -m 644 ios/PrivacyInfo.xcprivacy "$app/PrivacyInfo.xcprivacy"
+install -m 644 LICENSE "$app/LICENSE.txt"
+if [ -n "$notices" ]; then
+    install -m 644 "$notices" "$app/THIRD-PARTY-NOTICES.txt"
+fi
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Info.plist"
 plutil -insert CFBundleVersion -string "${HERDRLET_IOS_BUILD_NUMBER:-1}" "$app/Info.plist"
 plutil -insert CFBundleSupportedPlatforms -json "[\"$platform\"]" "$app/Info.plist"

@@ -1,13 +1,20 @@
 # Releasing herdrlet
 
-## First public source release
+The binary release targets are the Apple Silicon macOS GUI and TUI and the universal iPhone and iPad app. Linux users can [build the desktop or TUI from source](../README.md#build-and-run).
 
-1. Push the exact `nsh-ghostty` revision pinned in `Cargo.toml` to the public fork and verify it can be fetched anonymously.
-2. From a fresh clone, run the [build and test checks](integration.md#checks). Verify both macOS and Linux, including the TUI build without GTK.
-3. Review everything that becomes public with the repository. The existing v0.1.0 and v0.1.1 macOS binaries contain absolute build paths. Keep their assets private or replace them before opening the repository. Review Git author metadata and the other GitHub content that will become public.
-4. Open repository visibility once the review is complete. Verify anonymous source access and the links in the README.
+Before tagging a release, run the [build and test checks](integration.md#checks) from a fresh clone with the exact `nsh-ghostty` revision in `Cargo.toml`. Use a new version and tag for public downloads. Keep the v0.1.0 and v0.1.1 releases as private drafts because their macOS binaries contain absolute build paths.
 
-Public source and downloadable packages have separate release steps.
+## Set up Apple signing
+
+Sign in to the developer team in Xcode Settings under Accounts. In Manage Certificates, create or import a **Developer ID Application** identity for macOS downloads and an **Apple Distribution** identity for App Store Connect. Use `security find-identity -v -p codesigning` to verify both identities have their private keys available on the build Mac. [Xcode signing identities](https://developer.apple.com/documentation/Xcode/sharing-your-teams-signing-certificates)
+
+Save notarization credentials in a Keychain profile. The interactive command prompts for authentication.
+
+```sh
+xcrun notarytool store-credentials herdrlet-notary
+```
+
+For iPhone and iPad, register the explicit App ID `org.minifish.herdrlet`, create its App Store Connect record, and create an App Store Connect provisioning profile for the Apple Distribution certificate. [App Store Connect provisioning](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile/)
 
 ## macOS
 
@@ -19,6 +26,8 @@ Prepare `THIRD-PARTY-NOTICES.txt` using the locked dependency trees for both mac
 cargo tree --locked --target aarch64-apple-darwin --no-default-features --features desktop -e normal
 cargo tree --locked --target aarch64-apple-darwin --no-default-features --features tui -e normal
 ```
+
+Use the [NSH CLI](https://nsh.dev/docs/installation/) to generate the updater key pair once. Reuse the same key pair for later updates.
 
 ```sh
 nsh keygen /secure/path/herdrlet-update  # Once, outside the repository
@@ -44,11 +53,18 @@ sh scripts/tui-formula.sh "$tui_archive" \
 
 ## iPhone and iPad
 
-Prepare iOS-specific license texts and dependency notices before distributing an IPA. The current iOS packager does not add them to the app bundle.
+Prepare `THIRD-PARTY-NOTICES-ios.txt` using the locked iOS dependency tree and the license and notices for the bundled libghostty-vt. The packager embeds the project's license and this notice file before signing.
 
-For iPhone and iPad distribution, use an Apple Distribution identity and an App Store Connect provisioning profile for `org.minifish.herdrlet`. Upload the resulting IPA to the matching App Store Connect app. TestFlight and the App Store handle updates for their respective builds. [App Store Connect uploads](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds)
+```sh
+cargo tree --locked --target aarch64-apple-ios --no-default-features --features mobile -e normal
+```
 
 ```sh
 HERDRLET_IOS_BUILD_NUMBER=1 sh ios/package.sh store \
-  'Apple Distribution: Your Name (TEAMID)' app-store.mobileprovision
+  'Apple Distribution: Your Name (TEAMID)' app-store.mobileprovision \
+  THIRD-PARTY-NOTICES-ios.txt
 ```
+
+Upload the IPA to the matching App Store Connect record. Use TestFlight to verify installation and an SSH connection on an iPhone and an iPad. Increment the build number for each upload. For App Review, provide a reachable disposable Herdr Core host and instructions that let the reviewer authorize their device's SSH key. [Upload builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds) · [App Review guidelines](https://developer.apple.com/app-store/review/guidelines/)
+
+Set the App Store Connect privacy policy URL to the published [privacy policy](privacy.md). Check that the same policy opens from the app. Review the app's privacy declarations and its SSH encryption export information in App Store Connect. [App privacy](https://developer.apple.com/help/app-store-connect/manage-app-information/manage-app-privacy/) · [Export compliance](https://developer.apple.com/help/app-store-connect/manage-app-information/overview-of-export-compliance/)

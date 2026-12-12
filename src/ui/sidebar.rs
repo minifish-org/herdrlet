@@ -75,6 +75,19 @@ pub(super) fn terminal_sidebar(
                     )),
             ),
         )
+        .when(mobile, |sidebar| {
+            sidebar.child(
+                sidebar_button(button_text("Privacy Policy"), "Privacy Policy", || {
+                    drop(open_url(
+                        "https://github.com/minifish-org/herdrlet/blob/main/docs/privacy.md",
+                    ));
+                })
+                .role(AccessibilityRole::Link)
+                .self_start()
+                .flex_shrink_0()
+                .ml(px(9.0)),
+            )
+        })
         .child(when(
             move || !mobile,
             move || {

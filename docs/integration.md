@@ -141,6 +141,10 @@ for n in range(600):
     sys.stdout.flush()
     time.sleep(0.05)' &
 ```
+### macOS updater
+
+Two ad hoc signed test bundles used the same macOS release executable and a loopback feed signed with a disposable key. The app rejected a modified manifest and a modified archive. It staged the valid update, installed it on quit, and skipped the download after reopening at the new version. Both app processes connected to the same disposable Core. Its terminal retained its PID and output. The updater stored preferences under `Application Support/org.minifish.herdrlet`.
+
 ### iPhone and iPad acceptance
 
 The embedded SSH client passed a live OpenSSH/Herdr Core 0.1.23 fixture on macOS. The test exercised host key verification, rejected authentication, real input/output, separate stderr, and reattachment to the same terminal and PID. The ARM64 device and simulator release builds passed with Xcode 27.2 and iOS SDK 27.2. The simulator app launched and rendered its initial screen on an iPhone 18 Pro and an 11-inch iPad Pro (M5) using runtime 27.2 (24B8117). A separate iPhone simulator test using the app's SSH transport confirmed that Keychain retained the device key across launches, host key verification worked, and the client authenticated over OpenSSH and negotiated Herdr Core 0.1.23. Interactive SSH onboarding and physical-device installation are **NOT RUN**.

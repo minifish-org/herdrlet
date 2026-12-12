@@ -20,10 +20,14 @@ pub(crate) fn update_assets() -> Option<AssetBase> {
 }
 
 pub fn run() -> ExitCode {
+    let app_id = "org.minifish.herdrlet";
+    let root = Root::of::<crate::ui::App>();
+    #[cfg(target_os = "macos")]
+    let root = root.app_id(app_id);
     let result = run_app(
-        AppSource::Rust(Root::of::<crate::ui::App>()),
+        AppSource::Rust(root),
         AppOptions {
-            app_id: "org.minifish.herdrlet".into(),
+            app_id: app_id.into(),
             title: crate::APP_NAME.into(),
             #[cfg(target_os = "macos")]
             asset_base: update_assets(),
