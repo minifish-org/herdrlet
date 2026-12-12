@@ -15,7 +15,7 @@ use std::{ffi::OsString, path::Path, process::ExitCode};
 #[cfg(not(target_os = "ios"))]
 use wire::Endpoint;
 
-const APP_NAME: &str = env!("CARGO_PKG_NAME");
+const APP_NAME: &str = "Herdrlet";
 
 #[cfg(all(not(target_os = "ios"), not(any(feature = "desktop", feature = "tui"))))]
 compile_error!("Enable the desktop or tui feature to build herdrlet.");
@@ -83,7 +83,7 @@ fn main() {
 #[cfg(not(target_os = "ios"))]
 fn main() -> ExitCode {
     let mut args = std::env::args_os();
-    let executable = args.next().unwrap_or_else(|| APP_NAME.into());
+    let executable = args.next().unwrap_or_else(|| env!("CARGO_BIN_NAME").into());
     let name = Path::new(&executable)
         .file_name()
         .unwrap_or(&executable)

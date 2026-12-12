@@ -17,7 +17,7 @@ case "${archive##*/}" in
         extension=zip
         name=Herdrlet
         description='Native desktop client for Herdr Core'
-        artifact='app "herdrlet.app"'
+        artifact='app "Herdrlet.app"'
         ;;
     "herdrlet-tui-v$version-macos-arm64.tar.gz")
         token=herdrlet-tui

@@ -84,7 +84,8 @@ export SDKROOT
 target=aarch64-apple-darwin
 mkdir -p target
 stage=$(mktemp -d "$(pwd)/target/macos-${mode#--}.XXXXXX")
-app="$stage/herdrlet.app"
+app_name=Herdrlet
+app="$stage/$app_name.app"
 tui_name=herdrlet-tui-macos-arm64
 tui="$stage/$tui_name"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$tui"
@@ -116,7 +117,7 @@ if [ -n "$update_key" ]; then
     updater_config="$stage/nsh-updater.plist"
     plutil -create xml1 "$updater_config"
     plutil -insert id -string org.minifish.herdrlet "$updater_config"
-    plutil -insert name -string herdrlet "$updater_config"
+    plutil -insert name -string "$app_name" "$updater_config"
     plutil -insert version -string "$version" "$updater_config"
     plutil -insert publicKey -string "$update_key" "$updater_config"
     if [ -n "$update_feed" ]; then
@@ -133,12 +134,12 @@ cat > "$app/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleDisplayName</key><string>herdrlet</string>
+    <key>CFBundleDisplayName</key><string>$app_name</string>
     <key>CFBundleExecutable</key><string>herdrlet</string>
     <key>CFBundleIconFile</key><string>herdrlet-icon.icns</string>
     <key>CFBundleIdentifier</key><string>org.minifish.herdrlet</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleName</key><string>herdrlet</string>
+    <key>CFBundleName</key><string>$app_name</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$build_number</string>

@@ -1,8 +1,8 @@
-# herdrlet
+# Herdrlet
 
 A lightweight native client for [Herdr Core](https://github.com/herdrdev/herdr-core). Connect to local or SSH hosts, switch between persistent terminal sessions, and reattach after closing the client.
 
-herdrlet is an independent project. Your shells and coding agents run on the machines where Herdr Core is installed.
+Herdrlet is an independent project. Your shells and coding agents run on the machines where Herdr Core is installed.
 
 | Platform | Interfaces |
 | --- | --- |
@@ -17,7 +17,7 @@ On an Apple Silicon Mac with macOS 14 or later, install either client or both fr
 ```sh
 # Desktop app
 brew install --cask minifish-org/tap/herdrlet
-open -a herdrlet
+open -a Herdrlet
 
 # Terminal client
 brew install --cask minifish-org/tap/herdrlet-tui
@@ -57,7 +57,7 @@ The sidebar groups terminals by the machine where they run.
 - **This Mac** or **This computer** connects directly to its Core socket. Install [Herdr Core](https://github.com/herdrdev/herdr-core#install) on that machine for local terminals. If Core is installed and the connection fails, **Start hc** runs `hc server start` for the selected socket. A running instance is reused.
 - **Connect over SSH** connects directly to Core on a Linux or macOS SSH host. Enter an OpenSSH alias or `user@host`. Set up key authentication and trust that host in OpenSSH first. Install Core on the execution host. The client starts `connect` through SSH without a PTY and looks for Herdr Core on PATH or in `~/.local/bin`.
 
-Use **+** beside **Hosts** to add an SSH machine. The app remembers successful SSH addresses and opens each saved connection directly at launch. Click a terminal to switch to it. Each group shows only terminals running on that machine. SSH credentials and host trust stay in OpenSSH. herdrlet saves its connection list in `~/.config/herdrlet/hosts.json`, or under `XDG_CONFIG_HOME` when set. Existing saved hosts load automatically on upgrade and are written to the new path on the next save.
+Use **+** beside **Hosts** to add an SSH machine. The app remembers successful SSH addresses and opens each saved connection directly at launch. Click a terminal to switch to it. Each group shows only terminals running on that machine. SSH credentials and host trust stay in OpenSSH. Herdrlet saves its connection list in `~/.config/herdrlet/hosts.json`, or under `XDG_CONFIG_HOME` when set. Existing saved hosts load automatically on upgrade and are written to the new path on the next save.
 
 Right-click an SSH machine and choose **Forget Machine** to remove its saved connection. Terminals on that machine keep running.
 
@@ -68,7 +68,7 @@ cargo run --locked -- --socket /path/to/core.sock
 cargo run --locked -- --ssh my-ssh-alias
 ```
 
-Click **+** beside a machine’s name to start a shell in that machine’s home directory. The new-terminal shortcut uses the open terminal’s machine, or the last selected machine when the terminal pane is empty. herdrlet prefers zsh and uses the host’s usual shell if zsh is unavailable.
+Click **+** beside a machine’s name to start a shell in that machine’s home directory. The new-terminal shortcut uses the open terminal’s machine, or the last selected machine when the terminal pane is empty. Herdrlet prefers zsh and uses the host’s usual shell if zsh is unavailable.
 
 Choose a terminal in the sidebar. It opens ready for input, using the terminal pane’s size. Switching terminals or closing the client keeps the program running.
 
@@ -79,7 +79,7 @@ In the Mac GUI, press ⌘F to search the terminal and its retained history. Use 
 | Action | macOS | Linux desktop | TUI |
 | --- | --- | --- | --- |
 | New terminal | ⌘N | Ctrl+Shift+N | F2 |
-| Close herdrlet | ⌘Q | Close the window | F10 |
+| Close Herdrlet | ⌘Q | Close the window | F10 |
 
 Drag the sidebar’s right edge to adjust its width on desktop. Click the sidebar icon to hide or restore the list.
 
@@ -96,7 +96,7 @@ The iOS app connects directly to machines running Herdr Core over SSH. Install C
 1. Tap **+** in **Hosts** and enter `user@host` or `user@host:port`.
 2. Tap **Copy SSH Key** and add that public key to `~/.ssh/authorized_keys` for the account on the host. Each iPhone or iPad keeps its own private key in its device Keychain.
 3. Tap **Connect** and compare the displayed fingerprint with the host's SSH fingerprint before trusting it. The app rejects later changes to the trusted key. The device must be able to reach the host. Allow Local Network access when iOS asks for permission to connect to a LAN address.
-4. Tap a terminal to attach. When returning from the background, herdrlet reconnects to the terminal that was open. The remote process keeps running during the gap. A fresh app launch restores the saved machines.
+4. Tap a terminal to attach. When returning from the background, Herdrlet reconnects to the terminal that was open. The remote process keeps running during the gap. A fresh app launch restores the saved machines.
 
 ### Build the iOS app
 
