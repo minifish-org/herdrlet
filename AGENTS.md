@@ -11,7 +11,7 @@ The first deliverable is a working macOS proof of concept, not a complete produc
 ## Non-negotiable boundaries
 
 - Use pure Rust for application and UI logic; use NSH's Rust API, not TSX or a JavaScript runtime. Native dependencies such as Zig/C in libghostty are fine.
-- Use `nsh-ghostty` for terminal emulation. Use its desktop widget on macOS and Linux and its Ghostty provider with NSH's terminal widget in the TUI. Reuse their rendering and input. Do not write a terminal emulator, renderer, PTY implementation, or local process supervisor.
+- Use Herdrlet's independent `minifish-org/nsh-ghostty` binding. Ghostty owns emulation. NSH supplies Canvas and native input on macOS, Linux and iOS, and the cell-based terminal widget in the TUI. Keep the binding limited to adapting those APIs for Herdrlet. Do not write a terminal emulator, renderer, PTY implementation, or local process supervisor.
 - Use existing Herdr Core (`hc`) as the only runtime/backend. Do not fork, bundle, patch, replace or reimplement it in the PoC. Do not support the legacy Herdr 1 TUI server.
 - Prefer reusing `sheprd-core-client` and any strictly necessary non-GPUI dependencies, subject to actual API, licensing and integration checks. Do not import Sheprd's application UI or terminal emulator.
 - Do not build an agent harness, chat/transcript UI, IDE, file browser, Git UI, worktree manager, separate workspace/space manager, or auxiliary terminal panel. Do not introduce a three-column layout.
@@ -24,8 +24,8 @@ The first deliverable is a working macOS proof of concept, not a complete produc
 - Herdr Core: https://github.com/herdrdev/herdr-core
 - Herdr product reference: https://herdr.dev/
 - Sheprd: https://github.com/sheprd-labs/sheprd (inspect `crates/sheprd-core-client` and its dependencies)
-- NSH: follow the canonical repository linked by nsh-ghostty and inspect its Rust examples.
-- nsh-ghostty: https://github.com/richerfu/nsh-ghostty
+- NSH: https://github.com/longbridge/nsh (inspect its Rust examples)
+- nsh-ghostty: https://github.com/minifish-org/nsh-ghostty
 - Ghostty: https://github.com/ghostty-org/ghostty
 
 Before implementing, inspect the installed `hc` version, `hc --help`, `hc schema`, and the API documentation matching that version. Inspect upstream source and runnable examples at pinned revisions. Do not infer wire formats, frame types, RPC method signatures, feature flags, input semantics, or snapshot behavior from names or this document. Record verified versions, commit SHAs, licenses, API limitations, and build instructions in `README.md` (or a short `docs/integration.md` if necessary).
@@ -133,7 +133,7 @@ For the first runnable checkpoint, complete A1, A2 and A5, then A3/A6. Continue 
 - **Prefer simple invariants:** stable terminal identity, one current attach generation, ordered output within a stream, no stale-event mutation, bounded memory, no implicit process termination.
 - **Unit and property tests:** deterministic connection/attachment state transitions, stale-event rejection, framing only if owned by us, queue/backpressure, and cleanup. Reuse upstream tests for upstream behavior.
 - **Integration/E2E:** test against a real hc and NSH widget; use a deterministic shell fixture. Keep fixtures isolated from real sessions. Mock tests are useful but not evidence of live interoperability.
-- **Differential testing:** compare screen/input behavior to the documented hc reference attachment and, where relevant, upstream nsh-ghostty/Ghostty fixtures. Test terminal dimensions and protocol behavior consistently.
+- **Differential testing:** compare screen/input behavior to the documented hc reference attachment and, where relevant, the binding tests and upstream Ghostty fixtures. Test terminal dimensions and protocol behavior consistently.
 - **Formal methods, selectively:** if reconnection/ownership becomes complex, model the attachment state machine in TLA+ and check safety/liveness properties before expanding concurrency. Use Lean only for a specific nontrivial invariant or algorithm with clear benefit; do not add formal tooling as ceremony for this thin client.
 - **Performance:** measure before optimizing. Compare equivalent workloads, versions and window sizes to reference clients. Never infer a performance win from the UI framework alone.
 - Keep changes small and maintainable. Preserve existing work; avoid unrelated refactors and generated-code churn. Minimize dependencies; record licenses and pinned revisions. No unsolicited network telemetry.

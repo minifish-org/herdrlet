@@ -5,8 +5,6 @@ mod mobile;
 mod palette;
 mod sidebar;
 mod terminal_tools;
-#[cfg(feature = "tui")]
-mod tui_terminal;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -26,8 +24,8 @@ use nsh_core::{
     prelude::*,
 };
 use nsh_ghostty::{
-    GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent, TerminalRendererMode,
-    TerminalThemeName, ghostty_terminal, painter::format_font_css,
+    GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent, LINE_HEIGHT, TUI_SCROLLBAR_COLS,
+    ghostty_terminal,
 };
 use tokio::{runtime::Handle, sync::oneshot};
 
@@ -48,12 +46,6 @@ const SIDEBAR_BORDER_WIDTH: f32 = 1.0;
 const SIDEBAR_BUTTON_WIDTH: f32 = 28.0;
 const SIDEBAR_RIGHT_INSET: f32 = 10.0;
 const TITLE_BAR_HEIGHT: f32 = 36.0;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-const FONT: &str = "Menlo";
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
-const FONT: &str = "monospace";
-const FONT_SIZE: f32 = 13.0;
-pub(crate) const LINE_HEIGHT: f32 = 18.0;
 const UPDATE_PERIOD: Duration = Duration::from_millis(12);
 const GRID_TIMEOUT: Duration = Duration::from_secs(2);
 struct Settings {
@@ -78,12 +70,6 @@ fn settings() -> &'static Settings {
         .expect("configured before creating the window")
 }
 
-#[derive(Clone, Debug, PartialEq, Event)]
-enum FeedEvent {
-    #[args(active)]
-    Feeding(bool),
-}
-
 #[component]
 pub fn App() -> impl IntoElement {
     #[cfg(all(target_os = "macos", feature = "desktop"))]
@@ -93,14 +79,8 @@ pub fn App() -> impl IntoElement {
             UpdatePromptOptions::default().quiet(true),
         ));
     }
-    let feeding = signal(false);
-    let content = move || {
-        client_window()
-            .on_feeding(move |active: &bool| feeding.set(*active))
-            .feeding(feeding)
-    };
     if settings().frontend.is_mobile() {
-        return content().into_element();
+        return client_window().into_element();
     }
     let mut bar = TitleBarOptions::default();
     bar.style = TitleBarStyle::Hidden;
@@ -117,21 +97,14 @@ pub fn App() -> impl IntoElement {
                 quit();
             }
         })
-        .content(content)
+        .content(client_window)
         .into_element()
-}
-
-#[derive(Clone, Copy, PartialEq, Props)]
-struct WindowProps {
-    feeding: Prop<bool>,
 }
 
 struct Viewer {
     attachment: Attachment,
     grid_wait: Option<(Grid, Instant)>,
     focus_on_attach: bool,
-    #[cfg(all(target_os = "macos", feature = "tui"))]
-    clipboard: Option<Box<crate::tui::clipboard::ClipboardOutput>>,
 }
 
 struct PendingLaunch {
@@ -146,30 +119,6 @@ struct TerminalTarget {
     address: String,
 }
 
-enum TerminalHandle {
-    Desktop(Rc<GhosttyTerminalApi>),
-    #[cfg(feature = "tui")]
-    Tui(Rc<nsh_base::TerminalApi>),
-}
-
-impl TerminalHandle {
-    fn focus(&self) {
-        match self {
-            Self::Desktop(api) => api.focus(),
-            #[cfg(feature = "tui")]
-            Self::Tui(api) => api.focus(),
-        }
-    }
-
-    fn write_bytes(&self, bytes: &[u8]) {
-        match self {
-            Self::Desktop(api) => api.write_bytes(bytes),
-            #[cfg(feature = "tui")]
-            Self::Tui(api) => api.write_bytes(bytes),
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct WindowState {
     setup: ConnectionSetup,
@@ -181,17 +130,12 @@ struct WindowState {
     launching: Signal<bool>,
     terminal: ComponentRef<GhosttyTerminal>,
     find: terminal_tools::Find,
-    #[cfg(feature = "tui")]
-    tui_terminal: ComponentRef<nsh_base::Terminal>,
-    #[cfg(feature = "tui")]
-    tui_mouse: Stored<Option<nsh_ghostty::GhosttyCellMouse>>,
-    #[cfg(feature = "tui")]
-    tui_mouse_tracking: Signal<bool>,
     terminal_grid: Stored<Option<(u64, Grid)>>,
     selected: Signal<Option<TerminalTarget>>,
     screen_grid: Signal<Option<Grid>>,
     viewport: Signal<Option<Grid>>,
     cell_width: f32,
+    scrollbar_cols: f32,
     attached: Signal<bool>,
     notice: Signal<String>,
     generation: Signal<u64>,
@@ -246,8 +190,6 @@ impl WindowState {
         // the first paint is decoded at the requested geometry.
         self.screen_grid.set(Some(grid));
         self.viewer.replace(Some(Viewer {
-            #[cfg(all(target_os = "macos", feature = "tui"))]
-            clipboard: settings().frontend.is_tui().then(Box::default),
             attachment: Attachment::start(
                 &settings().runtime,
                 endpoint,
@@ -305,11 +247,6 @@ impl WindowState {
 
     fn detach(self, notice: &str) {
         self.find.reset();
-        #[cfg(feature = "tui")]
-        {
-            self.tui_mouse.replace(None);
-            self.tui_mouse_tracking.set(false);
-        }
         self.generation
             .update(|value| *value = value.wrapping_add(1));
         self.viewer.replace(None);
@@ -403,7 +340,7 @@ impl WindowState {
         false
     }
 
-    fn update(self, cx: Scope<FeedEvent>) {
+    fn update(self) {
         #[cfg(feature = "mobile")]
         if self.mobile.is_suspended() {
             return;
@@ -441,7 +378,6 @@ impl WindowState {
                 viewer.grid_wait = None;
             }
             let mut consumed = 0;
-            let mut first_output = true;
             for _ in 0..8 {
                 match viewer.attachment.events.try_recv() {
                     Ok(ViewerEvent::Attached) => {
@@ -452,50 +388,17 @@ impl WindowState {
                         }
                     }
                     Ok(ViewerEvent::Output(bytes)) => {
-                        #[cfg(all(target_os = "macos", feature = "tui"))]
-                        if let Some(text) =
-                            viewer.clipboard.as_mut().and_then(|clip| clip.feed(&bytes))
-                        {
-                            drop(set_clipboard(text));
-                        }
-                        if first_output {
-                            // NSH delivers these markers and child Data events in emission order.
-                            cx.emit(FeedEvent::Feeding(true));
-                            first_output = false;
-                        }
                         api.write_bytes(&bytes);
                         consumed += bytes.len() as u32;
                     }
-                    Ok(ViewerEvent::Closed(reason)) => {
-                        if !first_output {
-                            cx.emit(FeedEvent::Feeding(false));
-                        }
-                        return Err(reason);
-                    }
+                    Ok(ViewerEvent::Closed(reason)) => return Err(reason),
                     Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
                     Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                        if !first_output {
-                            cx.emit(FeedEvent::Feeding(false));
-                        }
                         return Err("Terminal connection closed".into());
                     }
                 }
             }
-            if !first_output {
-                cx.emit(FeedEvent::Feeding(false));
-            }
             if consumed > 0 {
-                #[cfg(feature = "tui")]
-                if settings().frontend.is_tui() {
-                    let tracking = self.tui_mouse.with(|mouse| {
-                        mouse
-                            .as_ref()
-                            .is_some_and(nsh_ghostty::GhosttyCellMouse::is_tracking)
-                    });
-                    if self.tui_mouse_tracking.get_untracked() != tracking {
-                        self.tui_mouse_tracking.set(tracking);
-                    }
-                }
                 self.screen_grid.set(None);
                 viewer
                     .attachment
@@ -525,17 +428,8 @@ impl WindowState {
         }
     }
 
-    fn terminal_handle(self) -> Option<TerminalHandle> {
-        #[cfg(feature = "tui")]
-        if settings().frontend.is_tui() {
-            return self
-                .tui_terminal
-                .api::<nsh_base::TerminalApi>()
-                .map(TerminalHandle::Tui);
-        }
-        self.terminal
-            .api::<GhosttyTerminalApi>()
-            .map(TerminalHandle::Desktop)
+    fn terminal_handle(self) -> Option<Rc<GhosttyTerminalApi>> {
+        self.terminal.api::<GhosttyTerminalApi>()
     }
 
     fn measured_viewport(self) -> Grid {
@@ -546,15 +440,10 @@ impl WindowState {
 }
 
 #[component]
-fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
+fn ClientWindow() -> impl IntoElement {
     let mobile = settings().frontend.is_mobile();
     let setup = ConnectionSetup::new(settings().endpoint.clone());
-    let cell_width = (measure_text(
-        &format_font_css(FONT, FONT_SIZE, false, false),
-        "0000000000",
-    )
-    .0 / 10.0)
-        .max(1.0);
+    let cell_width = nsh_ghostty::cell_width(settings().frontend.is_tui());
     let state = WindowState {
         setup,
         collapsed_hosts: signal(HashSet::new()),
@@ -565,17 +454,16 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
         launching: signal(false),
         terminal: component_ref::<GhosttyTerminal>(),
         find: terminal_tools::Find::new(),
-        #[cfg(feature = "tui")]
-        tui_terminal: component_ref::<nsh_base::Terminal>(),
-        #[cfg(feature = "tui")]
-        tui_mouse: stored(None),
-        #[cfg(feature = "tui")]
-        tui_mouse_tracking: signal(false),
         terminal_grid: stored(None),
         selected: signal(None),
         screen_grid: signal(None),
         viewport: signal(None),
         cell_width,
+        scrollbar_cols: if settings().frontend.is_tui() {
+            f32::from(TUI_SCROLLBAR_COLS)
+        } else {
+            0.0
+        },
         attached: signal(false),
         notice: signal(String::new()),
         generation: signal(0),
@@ -631,7 +519,9 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
     let input_blocked = computed(move || {
         state.menu_open.get() || setup.editing_ssh.get() || narrow_sidebar_open.get()
     });
-    set_interval(UPDATE_PERIOD, move || state.update(cx));
+    // One pass can consume several Core frames. Publish the UI changes
+    // together while Ghostty still sees each byte in stream order.
+    set_interval(UPDATE_PERIOD, move || batch(|| state.update()));
 
     let press_sidebar_button = move || {
         if setup.editing_ssh.get_untracked() {
@@ -702,12 +592,7 @@ fn ClientWindow(props: WindowProps, cx: Scope<FeedEvent>) -> impl IntoElement {
                 |style| style.absolute().top_0().bottom_0().left_0().z_index(1),
             )
         }))
-        .child(terminal_panel(
-            state,
-            props.feeding,
-            input_blocked,
-            sidebar_open,
-        ))
+        .child(terminal_panel(state, input_blocked, sidebar_open))
         .child(when(
             move || setup.editing_ssh.get(),
             move || connection::panel(state),
@@ -829,7 +714,6 @@ fn window_header(
 
 fn terminal_panel(
     state: WindowState,
-    feeding: Prop<bool>,
     input_blocked: Memo<bool>,
     sidebar_open: Memo<bool>,
 ) -> impl IntoElement {
@@ -840,7 +724,9 @@ fn terminal_panel(
         .min_w(px(0.0))
         .flex_col()
         .pt(move || title_bar_height() + px(10.0))
-        .px(px(10.0))
+        .pl(px(10.0))
+        // Give the TUI scrollbar the existing right margin.
+        .pr(px(if tui { 0.0 } else { 10.0 }))
         .child(
             view()
                 .relative()
@@ -849,7 +735,7 @@ fn terminal_panel(
                 .overflow_hidden()
                 .on_layout(move |bounds: &Bounds<Points>| {
                     let next = Grid {
-                        cols: (bounds.size.width.0 / state.cell_width)
+                        cols: (bounds.size.width.0 / state.cell_width - state.scrollbar_cols)
                             .floor()
                             .clamp(1.0, u16::MAX as f32) as u16,
                         rows: (bounds.size.height.0 / LINE_HEIGHT)
@@ -874,9 +760,7 @@ fn terminal_panel(
                                     px(LINE_HEIGHT
                                         * (f32::from(state.measured_viewport().rows) + 0.1))
                                 })
-                                .child(dynamic(move || {
-                                    terminal_view(state, feeding, input_blocked)
-                                })),
+                                .child(dynamic(move || terminal_view(state, input_blocked))),
                         )
                     },
                 ))
@@ -984,16 +868,15 @@ fn terminal_choices(list: &Listing) -> impl Iterator<Item = (&Terminal, String)>
         })
 }
 
-fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bool>) -> AnyElement {
+fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
     // A pending native input composition belongs to its original attachment.
     let generation = state.generation.get();
     let width = move || pane_size(state, true);
     let height = move || pane_size(state, false);
-    let on_data = move |bytes: &[u8]| {
+    let on_data = move |bytes: &[u8], automatic: bool| {
         if state.generation.get_untracked() != generation {
             return;
         }
-        let automatic = feeding.get_untracked();
         if !automatic && (input_blocked.get_untracked() || state.find.focus_pending.get_untracked())
         {
             return;
@@ -1021,36 +904,23 @@ fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bo
             state.command(ViewerCommand::Resize(grid));
         }
     };
-    #[cfg(feature = "tui")]
-    if settings().frontend.is_tui() {
-        return tui_terminal::terminal_view(
-            state,
-            generation,
-            width,
-            height,
-            input_blocked,
-            move |data: &SharedString| on_data(data.as_bytes()),
-            on_grid,
-        )
-        .into_element();
-    }
     ghostty_terminal()
         .key(generation.to_string())
         .component_ref(&state.terminal)
-        .renderer(TerminalRendererMode::Canvas)
-        .theme(TerminalThemeName::Auto)
-        .font_family(FONT)
-        .font_size(px(FONT_SIZE))
-        .line_height(px(LINE_HEIGHT))
-        .padding(px(0.0))
-        .auto_detect_links(false)
-        .clipboard_write(move || {
+        .tui(settings().frontend.is_tui())
+        .clipboard_write(
             cfg!(target_os = "macos")
-                && state.selected.with(|selected| {
-                    selected
-                        .as_ref()
-                        .is_some_and(|target| matches!(target.host, Host::Ssh(_)))
-                })
+                && (settings().frontend.is_tui()
+                    || state.selected.with_untracked(|target| {
+                        target
+                            .as_ref()
+                            .is_some_and(|t| matches!(t.host, Host::Ssh(_)))
+                    })),
+        )
+        .on_failure(move |error: &SharedString| {
+            if state.generation.get_untracked() == generation {
+                state.detach(&format!("Terminal error — {error}"));
+            }
         })
         .on_clipboard_write(move |text: &SharedString| {
             if state.generation.get_untracked() == generation && state.attached.get_untracked() {
@@ -1060,13 +930,13 @@ fn terminal_view(state: WindowState, feeding: Prop<bool>, input_blocked: Memo<bo
         .w(width)
         .h(height)
         .flex_shrink(0.0)
-        .on_data_bytes(move |bytes: &Vec<u8>| on_data(bytes))
+        .on_input(move |bytes: &Vec<u8>| on_data(bytes, false))
+        .on_reply(move |bytes: &Vec<u8>| on_data(bytes, true))
         .when(terminal_tools::enabled(), |terminal| {
-            terminal.on_context_menu(move |event: &GhosttyTerminalEvent| {
-                if !input_blocked.get_untracked()
-                    && let GhosttyTerminalEvent::ContextMenu(_, _, selection) = event
+            terminal.on_context_menu(move |selected: &bool| {
+                if !input_blocked.get_untracked() && state.generation.get_untracked() == generation
                 {
-                    terminal_tools::open_menu(state, generation, !selection.is_empty());
+                    terminal_tools::open_menu(state, generation, *selected);
                 }
             })
         })
@@ -1084,7 +954,7 @@ fn pane_size(state: WindowState, horizontal: bool) -> Points {
         None => (state.measured_viewport(), 0.1),
     };
     if horizontal {
-        px(state.cell_width * (f32::from(grid.cols) + extra))
+        px(state.cell_width * (f32::from(grid.cols) + state.scrollbar_cols + extra))
     } else {
         px(LINE_HEIGHT * (f32::from(grid.rows) + extra))
     }

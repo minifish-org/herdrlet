@@ -1764,7 +1764,6 @@ dependencies = [
  "serde_json",
  "terminal-colorsaurus",
  "tokio",
- "vte",
  "zeroize",
 ]
 
@@ -2534,13 +2533,13 @@ dependencies = [
 [[package]]
 name = "nsh-ghostty"
 version = "0.1.0"
-source = "git+https://github.com/minifish-org/nsh-ghostty?rev=7105b4223ce4cc78405e8e1766717bf35b0d8408#7105b4223ce4cc78405e8e1766717bf35b0d8408"
+source = "git+https://github.com/minifish-org/nsh-ghostty?rev=643240ee77ae084b3896ad9e0915397c66f8e428#643240ee77ae084b3896ad9e0915397c66f8e428"
 dependencies = [
+ "base64 0.22.1",
  "ghostty-vt",
  "nsh-base",
  "nsh-core",
- "serde_json",
- "unicode-width",
+ "png",
 ]
 
 [[package]]

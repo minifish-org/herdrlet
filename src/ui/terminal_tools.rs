@@ -92,7 +92,7 @@ fn open_find(state: WindowState) {
 
 fn close_find(state: WindowState) {
     if let Some(api) = attached_terminal(state) {
-        api.clear_search();
+        api.search("");
     }
     state.find.reset();
     state.focus_terminal();
@@ -102,11 +102,7 @@ fn find_match(state: WindowState, earlier: bool) {
     if !state.find.query.with_untracked(String::is_empty)
         && let Some(api) = attached_terminal(state)
     {
-        let found = if earlier {
-            api.find_next()
-        } else {
-            api.find_prev()
-        };
+        let found = api.find(earlier);
         state.find.no_matches.set(!found);
     }
 }
@@ -165,7 +161,7 @@ pub(super) fn find_bar(state: WindowState) -> impl IntoElement {
                 .on_change(move |query: &str| {
                     find.query.set(query.to_owned());
                     if let Some(api) = attached_terminal(state) {
-                        let matches = api.search(query.to_owned());
+                        let matches = api.search(query);
                         find.no_matches.set(!query.is_empty() && matches == 0);
                     }
                 })

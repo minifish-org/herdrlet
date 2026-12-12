@@ -19,6 +19,7 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use nsh_core::{geometry::px, platform::ColorScheme};
+use nsh_ghostty::{LINE_HEIGHT, TUI_CELL_WIDTH};
 use nsh_platform_tui::{
     App, AppOptions, AppView, CellSize, ColorDepth, Input, Modifiers, MouseButton, MouseInput,
     MouseKind, Root, RunEvent, run_app,
@@ -26,8 +27,6 @@ use nsh_platform_tui::{
 use ratatui_core::terminal::Terminal;
 use ratatui_crossterm::CrosstermBackend;
 use terminal_colorsaurus::{QueryOptions, ThemeMode, color_palette};
-
-pub(crate) const CELL_WIDTH: f32 = 8.0;
 
 pub(crate) fn run() -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -46,8 +45,7 @@ pub(crate) fn run() -> io::Result<()> {
         options.clipboard = Some(std::sync::Arc::new(clipboard::MacClipboard));
     }
     // One Ghostty row maps to one row in the outer terminal.
-    options.cells =
-        CellSize::new(px(CELL_WIDTH), px(crate::ui::LINE_HEIGHT)).map_err(io::Error::other)?;
+    options.cells = CellSize::new(px(TUI_CELL_WIDTH), px(LINE_HEIGHT)).map_err(io::Error::other)?;
     // Give NSH the outer terminal palette so its selection bands fit the theme.
     let mut query = QueryOptions::default();
     query.timeout = Duration::from_millis(100);
@@ -203,4 +201,63 @@ fn key_name(code: KeyCode) -> Option<String> {
         _ => return None,
     };
     Some(name.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppOptions, AppView, CellSize, LINE_HEIGHT, TUI_CELL_WIDTH};
+    use nsh_core::prelude::*;
+    use nsh_ghostty::{
+        GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent, TUI_SCROLLBAR_COLS,
+        ghostty_terminal,
+    };
+    use nsh_platform_tui::{App, Root};
+    use ratatui_core::{backend::TestBackend, terminal::Terminal};
+    use std::time::{Duration, Instant};
+
+    const ROW: &str = "ROW 32 xxxxxxxxxxxxxxxxxxxxxxxx!";
+
+    #[component]
+    fn FullRow() -> impl IntoElement {
+        let terminal = component_ref::<GhosttyTerminal>();
+        ghostty_terminal()
+            .tui(true)
+            .component_ref(&terminal)
+            .w_full()
+            .h_full()
+            .on_resize(move |event: &GhosttyTerminalEvent| {
+                if let GhosttyTerminalEvent::Resize(cols, _) = event {
+                    let api = terminal.api::<GhosttyTerminalApi>().unwrap();
+                    api.write_bytes(&b"history\r\n".repeat(40));
+                    api.write_bytes(format!("\x1b[2J\x1b[H{ROW}\r\nnext {cols}").as_bytes());
+                }
+            })
+    }
+
+    #[test]
+    fn scrollbar_leaves_the_last_column_and_next_row_intact() {
+        let mut options = AppOptions::default();
+        options.cells = CellSize::new(px(TUI_CELL_WIDTH), px(LINE_HEIGHT)).unwrap();
+        let mut app = AppView::new(options);
+        app.load(App::Rust(Root::of::<FullRow>())).unwrap();
+        let width = ROW.len() as u16 + TUI_SCROLLBAR_COLS;
+        let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.draw_terminal(&mut terminal).unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = |y: u16| {
+                (0..width - 1)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            if row(1).starts_with("next") {
+                assert_eq!(row(0), ROW);
+                assert_eq!(row(1).trim_end(), "next 32");
+                return;
+            }
+            assert!(Instant::now() < deadline, "{buffer:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }

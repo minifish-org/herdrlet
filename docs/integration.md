@@ -30,15 +30,16 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 | Upstream | Pin | License |
 | --- | --- | --- |
 | NSH Rust APIs, AppKit, UIKit, GTK, and ratatui backends | [0.7.0, `3f8ecd8`](https://github.com/longbridge/nsh/tree/3f8ecd8b3c55ad6274c6babbf7ee55c4cd4ae359) | Apache-2.0 |
-| nsh-ghostty | [`7105b42`](https://github.com/minifish-org/nsh-ghostty/tree/7105b4223ce4cc78405e8e1766717bf35b0d8408), based on upstream [`f5df58f`](https://github.com/richerfu/nsh-ghostty/tree/f5df58f080ba6ea7e1049475663e61f06042393f) | Apache-2.0 |
+| nsh-ghostty | [Herdrlet binding, `643240e`](https://github.com/minifish-org/nsh-ghostty/tree/643240ee77ae084b3896ad9e0915397c66f8e428) | Apache-2.0 |
 | libghostty-vt | [1.0.1, `108cacb`](https://github.com/ghostty-org/ghostty/tree/108cacb17ed8990840cd14abfce43d8ed8503ca1) via the `ghostty-vt` and `ghostty-vt-sys` 0.9.0 Rust bindings | MIT upstream, Apache-2.0 bindings |
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
 | Mobile SSH and Keychain | [russh 0.66.1](https://github.com/Eugeny/russh/tree/v0.66.1) with ring, [security-framework 3.7.0](https://docs.rs/security-framework/3.7.0/security_framework/) | Apache-2.0 (russh), MIT or Apache-2.0 (security-framework) |
 | Terminal appearance detection | [terminal-colorsaurus 1.0.3](https://docs.rs/terminal-colorsaurus/1.0.3/terminal_colorsaurus/) | MIT or Apache-2.0 |
 | App update verification and installation | [nsh-updater 0.7.2](https://docs.rs/nsh-updater/0.7.2/nsh_updater/) | Apache-2.0 |
 
-- Cargo resolves the NSH 0.7.0 runtime with its 0.7.2 proc macro crate (commit `0c29b5e`). The desktop uses the upstream `GhosttyTerminal` with its Canvas renderer. The TUI uses the same libghostty-vt through `nsh-ghostty`'s provider with NSH's cell-based terminal view. The desktop widget's hidden input field and Canvas background did not work in the pinned TUI backend. Both paths feed raw bytes through `write_bytes`, with no local terminal process.
-- The `nsh-ghostty` fork ends macOS terminal drags on mouse release or pointer cancellation. The native widget forwards input as raw bytes, including legacy mouse reports. On iOS, it exposes Ghostty's key encoder to the shortcut row and forwards software Return and Backspace. Backspace edits marked text locally during input method composition. A long press selects terminal output and opens the system edit menu.
+- Cargo resolves the NSH 0.7.0 runtime with its 0.7.2 proc macro crate (commit `0c29b5e`). Herdrlet pins an independent Rust binding to NSH and libghostty-vt. One keyed `GhosttyTerminal` consumes the initial paint and ordered output with `write_bytes`. A new attachment gets a fresh terminal, text input, and clipboard policy. Herdrlet owns the connection and flow control. Only Core creates PTYs and owns processes.
+- Desktop and iOS use NSH Canvas and native input. One Ghostty render state owns all dirty flags and captures the complete frame at the start of each synchronized update. Cursor position and visibility can change on a clean grid. The TUI uses NSH's terminal widget with the same Ghostty session as its emulator. A bounded window of history keeps NSH at the live rows during page eviction. The existing right margin accommodates the scrollbar.
+- The binding emits user input and automatic replies as separate byte events. Herdrlet uses automatic input when negotiated with Core. Clipboard events come from Ghostty on both paths. Only plain text for the system clipboard is forwarded, with a 96 KiB limit. The Mac GUI enables program writes for SSH sessions and the Mac TUI enables them for local and SSH sessions.
 - Sheprd's Apache-2.0 client exposes raw attachments. Its crate manifest depends unconditionally on `sheprd-terminal`, which in turn builds `alacritty_terminal`. herdrlet uses a small transport for the published generation 1 protocol instead. [Sheprd client at `3f7b25d`](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-core-client/Cargo.toml), [terminal dependency](https://github.com/sheprd-labs/sheprd/blob/3f7b25d30d12916a75bcd881a6d9712d50775607/crates/sheprd-terminal/Cargo.toml)
 - The viewer consumes Herdr's initial ANSI paint and its subsequent raw stream in order. The Mac GUI requests up to 2,000 lines of history. Other frontends request up to 200 lines. The first paint carries reconstructed text, modes, and cursor. Core 0.1.23 writes replayed soft wraps as line breaks and forwards Kitty images during live viewing. Previously drawn images are absent from its first paint. A controlling viewer relies on its current window grid, so only one viewer should actively control the terminal when matching screen geometry matters. [Herdr protocol](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/README.md)
 - The local path opens the existing socket directly. Herdr's macOS app connection path can perform its own login-session handover. Direct dialing avoids that lifecycle behavior. The loopback SSH test used the published `hc connect` command. [macOS connector source](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/crates/herdr-core/src/platform/macos_session.rs)
@@ -49,15 +50,45 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
+cargo build --locked
+cargo build --locked --no-default-features --features tui
 ```
 
 The GitHub Actions workflow defines these checks for Apple Silicon macOS and Linux ARM64. It also builds the default desktop and the standalone TUI.
 
-During source release preparation, the current tree passed Clippy, unit tests, and separate desktop and TUI builds on Apple Silicon macOS and Ubuntu 24.04 ARM64. macOS passed 11 tests, with the disposable SSH fixture ignored. Ubuntu passed eight tests. The standalone Linux desktop linked GTK 4. The standalone TUI built without GTK linkage. The two standalone Linux builds reused the Ghostty archive compiled from the pinned source during the checks. Both environments resolved the locked fork revision from a local checkout while the commit was awaiting publication.
+### Independent binding checks
+
+The dependency was fetched from GitHub with an empty Cargo Git cache. Older Herdrlet commits can reference revisions from the retired fork that are absent from the new repository. Use the exact pin in the current `Cargo.toml` and `Cargo.lock` to reproduce these checks.
+
+Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `643240e`.
+
+```sh
+cargo fmt --all -- --check
+cargo build --locked
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+The binding passed 14 unit tests and two public component tests on Apple Silicon and Linux ARM64. These exercise fragmented and coalesced synchronized updates, deadline renewal, cursor-only updates, rolling history, graphics placement, composition, input and automatic replies. Herdrlet's `scrollbar_leaves_the_last_column_and_next_row_intact` test checks rendered cells with the NSH TUI backend.
+
+| Environment | Results with isolated Core 0.1.23 |
+| --- | --- |
+| macOS 27.2.1, Apple M4 | Default and standalone TUI builds, formatting, Clippy and all-feature tests passed. Ten tests passed in the standard all-feature run. The opt-in OpenSSH test passed separately. The all-feature debug link warned about the compact unwind table size. |
+| Ubuntu 24.04 ARM64 in Docker, GTK 4.14.5 under Xvfb | The standalone desktop linked GTK. The TUI had no GTK linkage. Formatting, Clippy and nine all-feature tests passed. Typing, Ctrl+C, paste, resize from 84×32 to 67×24, close and reattach worked in GTK. The shell counter advanced while the window was closed. |
+| Mac GUI | Verified ANSI styles, Chinese, emoji, selection, copy, paste, Find, live inline Kitty graphics and resize from 85×32 to 74×27 and back. A raw program received one cursor report. An alternate screen changed while detached, then reopened on the original PID. Its text and cursor at row 6, column 18 matched `hc attach --observe` at 85×32 before and after new input. |
+| Mac GUI input | A raw reader received the exact 654-byte mixed text sample. With an empty field, after ASCII, after Return and after a space, Pinyin composition and Backspace produced no bytes until confirmation. Committing `你好` sent exactly six bytes each time. |
+| Mac GUI over loopback OpenSSH | A separate Core reported its fixture directory and echoed Chinese text and a pasted emoji. Reopening recovered the same terminal and PID, including output written while detached. The GUI distinguished an untrusted host key from rejected client authentication. A separate physical host was **NOT RUN**. |
+| macOS and Linux TUI in tmux | Input, Ctrl+C, resizing, narrow overlays, switching, reattach and restoring terminal settings on exit passed. At 112×34, a producer wrote 350 batches of 128 lines, each with a 12-byte prefix, 82 ASCII characters and LF. It paused 40 ms per batch. Both runs showed the last batch, accepted input and completed two round trips to another terminal during the 4,256,000-byte workload. Both PIDs survived. The producer ran for 15.29 s on macOS and 15.03 s on Linux, including sleeps. Long-duration memory stability was **NOT RUN**. |
+| Agent CLIs on macOS | Codex 0.177.1 navigated the sign-in menu. Claude Code 2.1.158 navigated the theme selector. Pi 1.9.1 edited an unsubmitted mixed ASCII, Chinese and emoji draft and preserved it across switching. Model calls and tool approvals were **NOT RUN**. |
+| iOS 27.2 | Xcode 27.2 built the ARM64 device and simulator release targets. The simulator package passed signature verification. A copy with a separate bundle ID opened the Hosts screen on an iPhone 18 Pro simulator. A UIKit keyboard fixture passed Backspace, marked text and Chinese commit. Touch selection and physical devices were **NOT RUN**. |
+
+The TUI supports application cursor mode and bracketed paste. Full Kitty keyboard reporting and graphics in the TUI remain unsupported.
 
 The 2026-12-11 RustSec audit flagged `curve25519-dalek` 4.1.3 through `nsh-updater`. The affected backend requires x86_64 and nightly Rust for this version. The documented builds pin stable Rust. The iOS SSH client uses 5.1.0. [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
 
-The observations below were recorded during development on the versions named in each section.
+## Earlier validation
+
+The sections below record historical results with the previous terminal binding. They describe the listed builds and provide manual test recipes. See [independent binding checks](#independent-binding-checks) for the current implementation.
 
 ### Linux desktop and TUI acceptance
 
@@ -151,8 +182,8 @@ The embedded SSH client passed a live OpenSSH/Herdr Core 0.1.23 fixture on macOS
 
 ### Apple terminal adapter
 
-- The macOS GUI and iOS app use the same Ghostty Canvas component. Herdrlet subscribes to its raw data event to preserve UTF-8 text, escape sequences, and legacy mouse bytes through the Core transport. Each attachment mounts a new text input so pending composition stays with its original terminal.
-- The Mac TUI uses NSH's cell-based terminal and Ghostty's emulator provider. NSH's emulator interface covers bracketed paste and application cursor mode. Full Kitty keyboard reporting and clipboard write events need additional API support. Herdrlet handles OSC 52 clipboard writes separately on macOS.
+- The macOS GUI and iOS app use the same Ghostty Canvas component. The earlier Herdrlet build subscribed to its raw data event to preserve UTF-8 text, escape sequences, and legacy mouse bytes through the Core transport. Each attachment mounts a new text input so pending composition stays with its original terminal.
+- The Mac TUI uses NSH's cell-based terminal and Ghostty's emulator provider. NSH's emulator interface covers bracketed paste and application cursor mode. Full Kitty keyboard reporting and clipboard write events need additional API support. That build used a separate macOS parser for OSC 52 clipboard writes.
 - The UIKit adapter forwards text, marked composition, paste, Backspace, and Return. Herdrlet's mobile accessory row sends the listed control keys through Ghostty. Finger dragging scrolls the terminal. The current UIKit hover bridge does not report a held mouse button, which the component needs for pointer drag selection. Finger selection uses NSH touch events independently of mouse reporting.
 
 With fork commit `3d86f8c` on Apple Silicon macOS 27.2.1, a disposable Core
@@ -175,7 +206,7 @@ delivered `6c 73 61 0d`. The build 5 simulator app (`3d86f8c`) delivered
 ### iOS touch selection
 
 The first simulator tests used a local checkout of `herdrlet-fixes`.
-Cargo now pins the tested changes at `7105b42`. The terminal uses Ghostty
+The earlier build pinned the tested changes at `7105b42`. The terminal used Ghostty
 for word and range selection, NSH touch responders for the handles, and
 the UIKit edit menu provided by NSH. When the keyboard is hidden, a read-only menu
 host keeps the selected row in place.
