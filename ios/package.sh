@@ -113,11 +113,38 @@ plutil -insert CFBundleShortVersionString -string "$version" "$app/Info.plist"
 plutil -insert CFBundleVersion -string "${HERDRLET_IOS_BUILD_NUMBER:-1}" "$app/Info.plist"
 plutil -insert CFBundleSupportedPlatforms -json "[\"$platform\"]" "$app/Info.plist"
 
+if [ "$1" = store ]; then
+    # Xcode normally adds these fields while processing the app's Info.plist.
+    info="$app/Info.plist"
+    sdk_platform=$(xcrun --sdk "$sdk" --show-sdk-platform-path)
+    platform_version=$(xcrun --sdk "$sdk" --show-sdk-platform-version)
+    platform_build=$(plutil -extract ProductBuildVersion raw "$sdk_platform/version.plist")
+    sdk_name=$(plutil -extract CanonicalName raw "$sdk_root/SDKSettings.plist")
+    sdk_build=$(xcrun --sdk "$sdk" --show-sdk-build-version)
+    machine_build=$(sw_vers -buildVersion)
+    xcode_details=$(xcodebuild -version)
+    xcode_actual=$(printf '%s\n' "$xcode_details" | awk '/^Xcode / { split($2, v, "."); printf "%d%d%d", v[1], v[2], v[3]; exit }')
+    xcode_build=$(printf '%s\n' "$xcode_details" | awk '/^Build version / { print $3; exit }')
+    if [ -z "$xcode_actual" ] || [ -z "$xcode_build" ]; then
+        printf '%s\n' 'Could not determine the selected Xcode version and build.' >&2
+        exit 1
+    fi
+    plutil -insert BuildMachineOSBuild -string "$machine_build" "$info"
+    plutil -insert DTCompiler -string com.apple.compilers.llvm.clang.1_0 "$info"
+    plutil -insert DTPlatformName -string "$sdk" "$info"
+    plutil -insert DTPlatformVersion -string "$platform_version" "$info"
+    plutil -insert DTPlatformBuild -string "$platform_build" "$info"
+    plutil -insert DTSDKName -string "$sdk_name" "$info"
+    plutil -insert DTSDKBuild -string "$sdk_build" "$info"
+    plutil -insert DTXcode -string "$xcode_actual" "$info"
+    plutil -insert DTXcodeBuild -string "$xcode_build" "$info"
+fi
+
 catalog="$stage/Assets.xcassets"
 iconset="$catalog/AppIcon.appiconset"
 mkdir -p "$iconset"
-# App Store icons require an opaque RGB rendition.
-xcrun pngcrush -q -c 2 assets/herdrlet-icon.png "$iconset/AppIcon.png" >&2
+# Composite the source over a background before compiling the iOS icon catalog.
+xcrun --sdk macosx swift ios/flatten-app-icon.swift assets/herdrlet-icon.png "$iconset/AppIcon.png" >&2
 cat > "$iconset/Contents.json" <<'EOF'
 {
   "images": [{"filename": "AppIcon.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}],
@@ -142,7 +169,7 @@ fi
 codesign --verify --strict "$app"
 if [ "$1" = store ]; then
     plutil -extract DeveloperCertificates.0 raw "$decoded" | base64 -D > "$stage/profile.der"
-    codesign --display --extract-certificates "$stage/signer" "$app" >&2
+    codesign --display --extract-certificates="$stage/signer" "$app" >&2
     if ! cmp -s "$stage/profile.der" "$stage/signer0"; then
         printf '%s\n' 'The signing identity does not match the profile certificate.' >&2
         exit 1

@@ -14,7 +14,7 @@ Save notarization credentials in a Keychain profile. The interactive command pro
 xcrun notarytool store-credentials herdrlet-notary
 ```
 
-For iPhone and iPad, register the explicit App ID `org.minifish.herdrlet`, create its App Store Connect record, and create an App Store Connect provisioning profile for the Apple Distribution certificate. [App Store Connect provisioning](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile/)
+For iPhone and iPad, register the explicit App ID `org.minifish.herdrlet`, create its App Store Connect record with the name **Herdrlet**, and create an App Store Connect provisioning profile for the Apple Distribution certificate. [App Store Connect provisioning](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile/)
 
 ## macOS
 

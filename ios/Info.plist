@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleDisplayName</key><string>herdrlet</string>
+    <key>CFBundleDisplayName</key><string>Herdrlet</string>
     <key>CFBundleExecutable</key><string>herdrlet</string>
     <key>CFBundleIdentifier</key><string>org.minifish.herdrlet</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleName</key><string>herdrlet</string>
+    <key>CFBundleName</key><string>Herdrlet</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSRequiresIPhoneOS</key><true/>
     <key>MinimumOSVersion</key><string>15.0</string>
@@ -17,7 +17,7 @@
         <key>UISceneConfigurations</key><dict/>
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>herdrlet connects to your terminal hosts over SSH.</string>
+    <string>Herdrlet connects to your terminal hosts over SSH.</string>
     <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
     <key>UILaunchScreen</key><dict/>
     <key>UISupportedInterfaceOrientations</key>
