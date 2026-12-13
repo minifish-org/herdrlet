@@ -5,14 +5,51 @@ use nsh_core::{
         desktop::{MenuItem, popup_menu},
         input,
     },
+    keymap::{Keystroke, When},
     prelude::*,
 };
-use nsh_ghostty::GhosttyTerminalApi;
+use nsh_ghostty::{GhosttyTerminal, GhosttyTerminalApi};
 
 use super::{WindowState, colors, settings};
 
 pub(super) fn enabled() -> bool {
     cfg!(target_os = "macos") && !settings().frontend.is_tui()
+}
+
+// The cell widget doesn't bind these keys. Modified Return would otherwise
+// submit and blur its single-line input.
+pub(super) fn tui_keys(panel: View, terminal: ComponentRef<GhosttyTerminal>) -> View {
+    let area = element_ref();
+    let focused = signal(false);
+    area.on_focus_in(move || focused.set(true));
+    area.on_focus_out(move || focused.set(false));
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        let options = KeyOptions {
+            when: When::Always,
+            for_focus: true,
+            repeat: true,
+            ..Default::default()
+        };
+        for (stroke, key) in [
+            ("shift+enter", "Enter"),
+            ("alt+enter", "Enter"),
+            ("alt+up", "ArrowUp"),
+            ("F2", "F2"),
+        ] {
+            let mods = Keystroke::parse_with(stroke, apple_keys())
+                .unwrap()
+                .modifiers;
+            on_key_with(stroke, options, move |_| {
+                if let Some(api) = terminal.api::<GhosttyTerminalApi>() {
+                    api.send_key(key, key, mods);
+                }
+            });
+        }
+    });
+    panel.element_ref(&area)
 }
 
 #[derive(Clone, Copy)]
@@ -61,22 +98,6 @@ pub(super) fn copy(state: WindowState) {
             drop(set_clipboard(selection));
         }
     }
-}
-
-pub(super) fn paste(state: WindowState) {
-    if !state.attached.get_untracked() {
-        return;
-    }
-    let generation = state.generation.get_untracked();
-    let clip = clipboard_string();
-    spawn(async move {
-        let text = clip.await;
-        if state.generation.get_untracked() == generation
-            && let Some(api) = attached_terminal(state)
-        {
-            api.paste(text);
-        }
-    });
 }
 
 fn open_find(state: WindowState) {
@@ -252,7 +273,7 @@ pub(super) fn open_menu(state: WindowState, generation: u64, has_selection: bool
         };
         match selected.get() {
             Some(Action::Copy) => copy(state),
-            Some(Action::Paste) => paste(state),
+            Some(Action::Paste) => super::paste::clipboard(state),
             Some(Action::SelectAll) => api.select_all(),
             Some(Action::Find) => {
                 open_find(state);
@@ -264,4 +285,73 @@ pub(super) fn open_menu(state: WindowState, generation: u64, has_selection: bool
         }
         state.focus_terminal();
     });
+}
+
+#[cfg(all(test, feature = "tui", not(target_os = "ios")))]
+#[test]
+fn tui_modified_return_and_f2_keep_terminal_focus() {
+    use nsh_ghostty::{GhosttyTerminalEvent, ghostty_terminal};
+    use nsh_platform_tui::{App, AppView, Input, Root};
+    use ratatui_core::{backend::TestBackend, terminal::Terminal};
+    use std::time::{Duration, Instant};
+
+    #[component]
+    fn KeyFixture() -> impl IntoElement {
+        let terminal = component_ref::<GhosttyTerminal>();
+        tui_keys(view().flex_1(), terminal).child(
+            ghostty_terminal()
+                .tui(true)
+                .component_ref(&terminal)
+                .w_full()
+                .h_full()
+                .on_resize(move |_: &GhosttyTerminalEvent| {
+                    let api = terminal.api::<GhosttyTerminalApi>().unwrap();
+                    api.write_bytes(b"\x1b[>1u");
+                    api.focus();
+                })
+                .on_input(move |bytes: &Vec<u8>| {
+                    let api = terminal.api::<GhosttyTerminalApi>().unwrap();
+                    api.write_bytes(bytes.escape_ascii().to_string().as_bytes());
+                }),
+        )
+    }
+
+    let mut app = AppView::default();
+    app.load(App::Rust(Root::of::<KeyFixture>())).unwrap();
+    let mut screen = Terminal::new(TestBackend::new(60, 10)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut sent = false;
+    loop {
+        app.draw_terminal(&mut screen).unwrap();
+        if !sent && screen.backend().cursor_visible() {
+            sent = true;
+            for stroke in [
+                "shift+enter",
+                "x",
+                "alt+enter",
+                "y",
+                "alt+ArrowUp",
+                "F2",
+                "z",
+            ] {
+                app.handle(Input::Key {
+                    key: stroke.rsplit('+').next().unwrap().into(),
+                    modifiers: Keystroke::parse_with(stroke, true).unwrap().modifiers,
+                    release: false,
+                });
+            }
+        }
+        let output: String = screen
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        if output.trim() == r"\x1b[13;2ux\x1b[13;3uy\x1b[1;3A\x1b[Qz" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "received {output:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

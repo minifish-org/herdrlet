@@ -125,16 +125,17 @@ impl Session {
 
 pub(super) fn keyboard_keys(state: WindowState) -> View {
     let mut keys = view().flex_row().h(px(44.0)).flex_shrink_0().gap(px(3.0));
-    for (label, dom_key, dom_code, ctrl) in [
-        ("Esc", "Escape", "Escape", false),
-        ("Tab", "Tab", "Tab", false),
-        ("Ctrl+C", "c", "KeyC", true),
-        ("←", "ArrowLeft", "ArrowLeft", false),
-        ("↑", "ArrowUp", "ArrowUp", false),
-        ("↓", "ArrowDown", "ArrowDown", false),
-        ("→", "ArrowRight", "ArrowRight", false),
+    for (label, description, dom_key, dom_code, ctrl) in [
+        ("Esc", "Esc", "Escape", "Escape", false),
+        ("Tab", "Tab", "Tab", "Tab", false),
+        ("^C", "Ctrl+C", "c", "KeyC", true),
+        ("⇧↵", "New Line (Ctrl+J)", "j", "KeyJ", true),
+        ("←", "Left", "ArrowLeft", "ArrowLeft", false),
+        ("↑", "Up", "ArrowUp", "ArrowUp", false),
+        ("↓", "Down", "ArrowDown", "ArrowDown", false),
+        ("→", "Right", "ArrowRight", "ArrowRight", false),
     ] {
-        keys = keys.child(key(label, label, move || {
+        keys = keys.child(key(label, description, move || {
             if state.attached.get_untracked()
                 && let Some(api) = state.terminal.api::<GhosttyTerminalApi>()
             {
@@ -149,7 +150,10 @@ pub(super) fn keyboard_keys(state: WindowState) -> View {
             }
         }));
     }
-    keys.child(when(
+    keys.child(key("Paste", "Paste", move || {
+        super::paste::clipboard(state)
+    }))
+    .child(when(
         || keyboard_height().0 > 0.0,
         || key("⌄", "Hide Keyboard", dismiss_keyboard),
     ))

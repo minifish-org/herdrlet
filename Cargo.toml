@@ -1,6 +1,6 @@
 [package]
 name = "herdrlet"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 rust-version = "1.97"
 license = "Apache-2.0"
@@ -10,7 +10,7 @@ repository = "https://github.com/minifish-org/herdrlet"
 [features]
 default = ["desktop"]
 desktop = ["dep:nsh-platform-linux", "dep:nsh-platform-macos"]
-tui = ["dep:crossterm", "dep:nsh-platform-tui", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:ratatui-core", "dep:ratatui-crossterm", "dep:terminal-colorsaurus"]
+tui = ["dep:crossterm", "dep:nsh-platform-tui", "dep:ratatui-core", "dep:ratatui-crossterm", "dep:terminal-colorsaurus"]
 mobile = ["dep:nsh-platform-ios", "dep:rand", "dep:russh", "dep:security-framework", "dep:zeroize"]
 
 [dependencies]
@@ -19,7 +19,7 @@ crossterm = { version = "0.29", features = ["use-dev-tty"], optional = true }
 nsh-base = { version = "=0.7.0", default-features = false }
 nsh-core = "=0.7.0"
 nsh-platform-tui = { version = "=0.7.0", default-features = false, features = ["run-app"], optional = true }
-nsh-ghostty = { git = "https://github.com/minifish-org/nsh-ghostty", rev = "643240ee77ae084b3896ad9e0915397c66f8e428" }
+nsh-ghostty = { git = "https://github.com/minifish-org/nsh-ghostty", rev = "9ce0862ff6a65d23975e021961d11985bff090e7" }
 ratatui-core = { version = "0.1.2", optional = true }
 ratatui-crossterm = { version = "0.1.2", optional = true }
 serde = { version = "1", features = ["derive"] }
@@ -43,24 +43,25 @@ zeroize = { version = "1", optional = true }
 nsh-platform-ios = { version = "=0.7.0", default-features = false, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 nsh-platform-macos = { version = "=0.7.0", default-features = false, features = ["updater"], optional = true }
-objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"], optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"], optional = true }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSBitmapImageRep", "NSImageRep", "NSPasteboard", "NSPasteboardItem"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 nsh-platform-linux = { version = "=0.7.0", default-features = false, optional = true }
 
 # Keep the binding and every frontend on the same NSH types. The fork
-# adds the TUI view lifetime fix to 0.7.0.
+# adds TUI wheel events and the view lifetime fix to 0.7.0.
 [patch.crates-io]
-nsh-base = { git = "https://github.com/minifish-org/nsh", rev = "a20c552b0312b573b6bbba038c27a2372dd7ccc9" }
-nsh-core = { git = "https://github.com/minifish-org/nsh", rev = "a20c552b0312b573b6bbba038c27a2372dd7ccc9" }
-nsh-platform-ios = { git = "https://github.com/minifish-org/nsh", rev = "a20c552b0312b573b6bbba038c27a2372dd7ccc9" }
-nsh-platform-linux = { git = "https://github.com/minifish-org/nsh", rev = "a20c552b0312b573b6bbba038c27a2372dd7ccc9" }
-nsh-platform-macos = { git = "https://github.com/minifish-org/nsh", rev = "a20c552b0312b573b6bbba038c27a2372dd7ccc9" }
-nsh-platform-tui = { git = "https://github.com/minifish-org/nsh", rev = "a20c552b0312b573b6bbba038c27a2372dd7ccc9" }
+nsh-base = { git = "https://github.com/minifish-org/nsh", rev = "210eff15889b18eeea28995211dfa31dd2729840" }
+nsh-core = { git = "https://github.com/minifish-org/nsh", rev = "210eff15889b18eeea28995211dfa31dd2729840" }
+nsh-platform-ios = { git = "https://github.com/minifish-org/nsh", rev = "210eff15889b18eeea28995211dfa31dd2729840" }
+nsh-platform-linux = { git = "https://github.com/minifish-org/nsh", rev = "210eff15889b18eeea28995211dfa31dd2729840" }
+nsh-platform-macos = { git = "https://github.com/minifish-org/nsh", rev = "210eff15889b18eeea28995211dfa31dd2729840" }
+nsh-platform-tui = { git = "https://github.com/minifish-org/nsh", rev = "210eff15889b18eeea28995211dfa31dd2729840" }
 
 # Keep the published macro and updater versions used by the previous release.
 [patch."https://github.com/minifish-org/nsh"]

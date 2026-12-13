@@ -3,6 +3,7 @@ mod connection;
 #[cfg(feature = "mobile")]
 mod mobile;
 mod palette;
+mod paste;
 mod sidebar;
 mod terminal_tools;
 
@@ -103,6 +104,7 @@ pub fn App() -> impl IntoElement {
 
 struct Viewer {
     attachment: Attachment,
+    upload: Option<paste::Upload>,
     grid_wait: Option<(Grid, Instant)>,
     focus_on_attach: bool,
 }
@@ -190,6 +192,7 @@ impl WindowState {
         // the first paint is decoded at the requested geometry.
         self.screen_grid.set(Some(grid));
         self.viewer.replace(Some(Viewer {
+            upload: None,
             attachment: Attachment::start(
                 &settings().runtime,
                 endpoint,
@@ -545,7 +548,7 @@ fn ClientWindow() -> impl IntoElement {
         ..Default::default()
     };
     let (new_key, clipboard_keys) = if settings().frontend.is_tui() {
-        ("F2", None)
+        ("shift+F2", None)
     } else if cfg!(target_os = "macos") || mobile {
         ("mod+n", Some(("mod+c", "mod+v")))
     } else {
@@ -564,14 +567,20 @@ fn ClientWindow() -> impl IntoElement {
         terminal_tools::bind_keys(state, input_blocked, shortcuts);
     }
     effect(move || {
-        let Some((copy_key, paste_key)) = clipboard_keys else {
-            return;
-        };
         if input_blocked.get() || state.find.focused.get() || state.find.focus_pending.get() {
             return;
         }
-        on_key_with(copy_key, shortcuts, move |_| terminal_tools::copy(state));
-        on_key_with(paste_key, shortcuts, move |_| terminal_tools::paste(state));
+        if let Some((copy_key, paste_key)) = clipboard_keys {
+            on_key_with(copy_key, shortcuts, move |_| terminal_tools::copy(state));
+            on_key_with(paste_key, shortcuts, move |_| paste::clipboard(state));
+        }
+        if cfg!(target_vendor = "apple") && state.attached.get() {
+            // Ghostty can pass ⌘V through when it has no text to paste.
+            if settings().frontend.is_tui() {
+                on_key_with("cmd+v", shortcuts, move |_| paste::clipboard(state));
+            }
+            on_key_with("ctrl+v", shortcuts, move |_| paste::ctrl_v(state));
+        }
     });
 
     let body = view()
@@ -733,6 +742,7 @@ fn terminal_panel(
                 .flex_1()
                 .min_h(px(0.0))
                 .overflow_hidden()
+                .when(tui, |panel| terminal_tools::tui_keys(panel, state.terminal))
                 .on_layout(move |bounds: &Bounds<Points>| {
                     let next = Grid {
                         cols: (bounds.size.width.0 / state.cell_width - state.scrollbar_cols)
@@ -885,6 +895,10 @@ fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
             if state.attached.get_untracked() {
                 state.notice.set("Terminal input exceeds 256 KiB".into());
             }
+            return;
+        }
+        #[cfg(all(target_os = "macos", feature = "tui"))]
+        if !automatic && settings().frontend.is_tui() && paste::finder_file(state, bytes) {
             return;
         }
         let command = if automatic {

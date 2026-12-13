@@ -18,6 +18,7 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const INITIAL_CREDIT: usize = 256 * 1024;
 const MAX_EVENT_LINE: usize = 4 * 1024 * 1024;
+pub const MAX_PUT_BYTES: usize = 8 << 20;
 
 #[derive(Clone, Deserialize)]
 pub struct Terminal {
@@ -211,6 +212,31 @@ impl Listing {
         }
         Ok(true)
     }
+}
+
+/// Use a separate connection so a large put never queues ahead of terminal input.
+pub async fn put(
+    endpoint: &Endpoint,
+    terminal: &str,
+    name: &str,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Put {
+        bytes: usize,
+        path: String,
+    }
+
+    let len = bytes.len();
+    if len > MAX_PUT_BYTES {
+        return Err("Image exceeds 8 MiB".into());
+    }
+    let params = json!({"terminal": terminal, "name": name, "data": STANDARD.encode(bytes)});
+    let (_, _, put, _) = open::<Put>(endpoint, "terminal.put", params).await?;
+    if put.bytes != len {
+        return Err("Incomplete upload to Herdr".into());
+    }
+    Ok(put.path)
 }
 
 pub fn start_shell(

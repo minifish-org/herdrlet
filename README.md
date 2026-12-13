@@ -72,14 +72,18 @@ Click **+** beside a machine’s name to start a shell in that machine’s home 
 
 Choose a terminal in the sidebar. It opens ready for input, using the terminal pane’s size. Switching terminals or closing the client keeps the program running.
 
-In the Mac GUI, drag to select terminal text, then press ⌘C. Hold Shift while dragging when the terminal program handles the mouse itself. The TUI sends primary-button drags to programs that request mouse input. Pi copies on release, and Codex copies selected output with Ctrl+C. For ordinary shell output in the Mac TUI, drag and press Ctrl+C. Click inside the terminal pane to focus it before pasting with the outer terminal’s ⌘V. The Mac TUI accepts OSC 52 clipboard writes from local and SSH sessions. The Mac GUI accepts OSC 52 from SSH sessions.
+In the Mac GUI, drag to select terminal text, then press ⌘C. Hold Shift while dragging when the terminal program handles the mouse itself. The TUI sends drags to programs that request mouse input. Pi copies on release, and Codex copies selected output with Ctrl+C. For ordinary shell output in the Mac TUI, drag and press Ctrl+C. The Mac TUI accepts OSC 52 clipboard writes from local and SSH sessions. The Mac GUI accepts OSC 52 from SSH sessions.
 
 In the Mac GUI, press ⌘F to search the terminal and its retained history. Use Return or ⌘G for the next match, Shift+Return or ⇧⌘G for the previous match, and Escape in the find field to close it. ⌘A selects the active screen and its scrollback. In an alternate-screen program it selects the alternate screen. Right-click for Copy, Paste, Select All, Find, and scroll actions. Hold Shift for the menu when the program captures the mouse.
 
 | Action | macOS | Linux desktop | TUI |
 | --- | --- | --- | --- |
-| New terminal | ⌘N | Ctrl+Shift+N | F2 |
+| New terminal | ⌘N | Ctrl+Shift+N | Shift+F2 |
 | Close Herdrlet | ⌘Q | Close the window | F10 |
+
+In the TUI, F2 goes to the focused program. Shift+Enter, Alt+Enter and Alt+↑ pass through when the outer terminal distinguishes them. Use Ctrl+J for a new line in Codex or Pi if the outer terminal sends plain Enter.
+
+To read earlier output in the TUI, scroll over the terminal pane with a trackpad or mouse. Fullscreen Codex and Pi handle scrolling themselves. In a regular shell, the same gesture scrolls the terminal history.
 
 Drag the sidebar’s right edge to adjust its width on desktop. Click the sidebar icon to hide or restore the list.
 
@@ -89,9 +93,18 @@ A terminal keeps its assigned name. Otherwise its label follows the current fold
 
 **Reconnect** appears if the connection fails.
 
+### Paste an image
+
+Copy a screenshot or a single image, then focus the terminal. On Mac you can also copy a PNG, JPEG, GIF, WebP or TIFF file in Finder.
+
+- **Mac GUI and TUI** — Press ⌘V. The GUI also supports right-click **Paste**. In the TUI, the outer terminal handles ⌘V first. Screenshots and Finder copies work in Ghostty 1.4. Use Ctrl+V in either client to pick the image from mixed content or if your terminal consumes ⌘V. With no image, Ctrl+V goes to the program.
+- **iPhone and iPad** — Tap **Paste** in the terminal key row or press ⌘V on a hardware keyboard. These pick the image if the clipboard also offers text. Allow clipboard access if prompted.
+
+Herdrlet sends one image up to 8 MiB to the selected terminal's host, including over SSH. A path copied as plain text stays text. The host needs no graphical clipboard or X11 forwarding. Core keeps the file with that terminal until its record is removed. Herdrlet pastes the host path followed by a space, leaving the draft unsubmitted. Codex can show an image marker and Pi can show the full path.
+
 ## iPhone and iPad
 
-The iOS app connects directly to machines running Herdr Core over SSH. Install Core on the SSH host. The phone uses a full-screen terminal. A wide iPad window places the machine list beside it. The terminal keeps Esc, Tab, Ctrl+C, and the arrow keys at the bottom, above the software keyboard when it opens.
+The iOS app connects directly to machines running Herdr Core over SSH. Install Core on the SSH host. The phone uses a full-screen terminal. A wide iPad window places the machine list beside it. The terminal key row includes **^C** for Ctrl+C and **⇧↵** for a new line in Codex or Pi (Ctrl+J).
 
 1. Tap **+** in **Hosts** and enter `user@host` or `user@host:port`.
 2. Tap **Copy SSH Key** and add that public key to `~/.ssh/authorized_keys` for the account on the host. Each iPhone or iPad keeps its own private key in its device Keychain.

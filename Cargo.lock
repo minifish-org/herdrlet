@@ -1739,7 +1739,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "herdrlet"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
@@ -2455,7 +2455,7 @@ dependencies = [
 [[package]]
 name = "nsh-base"
 version = "0.7.0"
-source = "git+https://github.com/minifish-org/nsh?rev=a20c552b0312b573b6bbba038c27a2372dd7ccc9#a20c552b0312b573b6bbba038c27a2372dd7ccc9"
+source = "git+https://github.com/minifish-org/nsh?rev=210eff15889b18eeea28995211dfa31dd2729840#210eff15889b18eeea28995211dfa31dd2729840"
 dependencies = [
  "chrono",
  "html5ever",
@@ -2479,7 +2479,7 @@ dependencies = [
 [[package]]
 name = "nsh-core"
 version = "0.7.0"
-source = "git+https://github.com/minifish-org/nsh?rev=a20c552b0312b573b6bbba038c27a2372dd7ccc9#a20c552b0312b573b6bbba038c27a2372dd7ccc9"
+source = "git+https://github.com/minifish-org/nsh?rev=210eff15889b18eeea28995211dfa31dd2729840#210eff15889b18eeea28995211dfa31dd2729840"
 dependencies = [
  "cap-std",
  "chrono",
@@ -2512,7 +2512,7 @@ dependencies = [
 [[package]]
 name = "nsh-engine"
 version = "0.7.0"
-source = "git+https://github.com/minifish-org/nsh?rev=a20c552b0312b573b6bbba038c27a2372dd7ccc9#a20c552b0312b573b6bbba038c27a2372dd7ccc9"
+source = "git+https://github.com/minifish-org/nsh?rev=210eff15889b18eeea28995211dfa31dd2729840#210eff15889b18eeea28995211dfa31dd2729840"
 dependencies = [
  "crossbeam-channel",
  "env_filter",
@@ -2530,7 +2530,7 @@ dependencies = [
 [[package]]
 name = "nsh-ghostty"
 version = "0.1.0"
-source = "git+https://github.com/minifish-org/nsh-ghostty?rev=643240ee77ae084b3896ad9e0915397c66f8e428#643240ee77ae084b3896ad9e0915397c66f8e428"
+source = "git+https://github.com/minifish-org/nsh-ghostty?rev=9ce0862ff6a65d23975e021961d11985bff090e7#9ce0862ff6a65d23975e021961d11985bff090e7"
 dependencies = [
  "base64 0.22.1",
  "ghostty-vt",
@@ -2556,7 +2556,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-apple"
 version = "0.7.0"
-source = "git+https://github.com/minifish-org/nsh?rev=a20c552b0312b573b6bbba038c27a2372dd7ccc9#a20c552b0312b573b6bbba038c27a2372dd7ccc9"
+source = "git+https://github.com/minifish-org/nsh?rev=210eff15889b18eeea28995211dfa31dd2729840#210eff15889b18eeea28995211dfa31dd2729840"
 dependencies = [
  "block2",
  "cc",
@@ -2580,7 +2580,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-ios"
 version = "0.7.0"
-source = "git+https://github.com/minifish-org/nsh?rev=a20c552b0312b573b6bbba038c27a2372dd7ccc9#a20c552b0312b573b6bbba038c27a2372dd7ccc9"
+source = "git+https://github.com/minifish-org/nsh?rev=210eff15889b18eeea28995211dfa31dd2729840#210eff15889b18eeea28995211dfa31dd2729840"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2608,7 +2608,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-linux"
 version = "0.7.0"
-source = "git+https://github.com/minifish-org/nsh?rev=a20c552b0312b573b6bbba038c27a2372dd7ccc9#a20c552b0312b573b6bbba038c27a2372dd7ccc9"
+source = "git+https://github.com/minifish-org/nsh?rev=210eff15889b18eeea28995211dfa31dd2729840#210eff15889b18eeea28995211dfa31dd2729840"
 dependencies = [
  "crossbeam-channel",
  "gtk4",
@@ -2627,7 +2627,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-macos"
 version = "0.7.0"
-source = "git+https://github.com/minifish-org/nsh?rev=a20c552b0312b573b6bbba038c27a2372dd7ccc9#a20c552b0312b573b6bbba038c27a2372dd7ccc9"
+source = "git+https://github.com/minifish-org/nsh?rev=210eff15889b18eeea28995211dfa31dd2729840#210eff15889b18eeea28995211dfa31dd2729840"
 dependencies = [
  "block2",
  "crossbeam-channel",
@@ -2656,7 +2656,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-tui"
 version = "0.7.0"
-source = "git+https://github.com/minifish-org/nsh?rev=a20c552b0312b573b6bbba038c27a2372dd7ccc9#a20c552b0312b573b6bbba038c27a2372dd7ccc9"
+source = "git+https://github.com/minifish-org/nsh?rev=210eff15889b18eeea28995211dfa31dd2729840#210eff15889b18eeea28995211dfa31dd2729840"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
