@@ -50,7 +50,7 @@ You can also build both frontends with `--features tui` and select the TUI with 
 
 ## Connect and use
 
-The Mac, iPhone, and iPad apps follow system appearance while open. The TUI detects light or dark from the outer terminal at startup and uses dark when the terminal does not report its background. Restart the TUI to refresh its interface palette after changing the outer theme.
+The Mac, iPhone, and iPad apps follow system appearance while open. They also tell Core the foreground, background and physical cell size so programs such as Codex can adapt their own colors. Native views also protect low-contrast text when a program keeps an old color after a theme change. The TUI detects light or dark from the outer terminal at startup and uses dark when the terminal does not report its background. Restart the TUI to refresh its interface palette after changing the outer theme.
 
 The sidebar groups terminals by the machine where they run.
 
@@ -59,7 +59,7 @@ The sidebar groups terminals by the machine where they run.
 
 Use **+** beside **Hosts** to add an SSH machine. The app remembers successful SSH addresses and opens each saved connection directly at launch. Click a terminal to switch to it. Each group shows only terminals running on that machine. SSH credentials and host trust stay in OpenSSH. Herdrlet saves its connection list in `~/.config/herdrlet/hosts.json`, or under `XDG_CONFIG_HOME` when set. Existing saved hosts load automatically on upgrade and are written to the new path on the next save.
 
-Right-click an SSH machine and choose **Forget Machine** to remove its saved connection. Terminals on that machine keep running.
+Right-click an SSH machine and choose **Forget Machine** to remove its saved connection. Forgetting a machine closes Herdrlet’s connection. Its logout policy determines whether programs survive the last login.
 
 Use a command-line argument to select an initial machine. Local connections honor `HC_SOCKET`, `HC_SESSION`, `XDG_RUNTIME_DIR`, and `XDG_STATE_HOME`. Supply a socket explicitly when using a custom path from the Core configuration.
 
@@ -68,17 +68,25 @@ cargo run --locked -- --socket /path/to/core.sock
 cargo run --locked -- --ssh my-ssh-alias
 ```
 
-Click **+** beside a machine’s name to start a shell in that machine’s home directory. The new-terminal shortcut uses the open terminal’s machine, or the last selected machine when the terminal pane is empty. Herdrlet prefers zsh and uses the host’s usual shell if zsh is unavailable.
+Click **+** beside a machine’s name to start a shell in that machine’s home directory. The new-terminal shortcut uses the open terminal’s machine and its last reported working directory. If the directory is missing or inaccessible, the shell starts in that machine’s home directory. With no terminal open, the shortcut uses the last selected machine. Herdrlet prefers zsh and uses the host’s usual shell if zsh is unavailable.
 
-Choose a terminal in the sidebar. It opens ready for input, using the terminal pane’s size. Switching terminals or closing the client keeps the program running.
+Choose a terminal in the sidebar to attach at the pane’s size. Switching terminals or closing the client only detaches the view. Core owns the running program.
 
-In the Mac GUI, drag to select terminal text, then press ⌘C. Hold Shift while dragging when the terminal program handles the mouse itself. The TUI sends drags to programs that request mouse input. Pi copies on release, and Codex copies selected output with Ctrl+C. For ordinary shell output in the Mac TUI, drag and press Ctrl+C. The Mac TUI accepts OSC 52 clipboard writes from local and SSH sessions. The Mac GUI accepts OSC 52 from SSH sessions.
+To check on a program without changing its layout on another device, right-click its row on Mac or long-press it on iPhone or iPad and choose **View Only**. You can scroll and select the output. **Take Control** enables typing and resizes the terminal to your pane. View Only requires Core’s resize notifications.
 
-In the Mac GUI, press ⌘F to search the terminal and its retained history. Use Return or ⌘G for the next match, Shift+Return or ⇧⌘G for the previous match, and Escape in the find field to close it. ⌘A selects the active screen and its scrollback. In an alternate-screen program it selects the alternate screen. Right-click for Copy, Paste, Select All, Find, and scroll actions. Hold Shift for the menu when the program captures the mouse.
+On Mac, a normal relaunch opens the last matching terminal in View Only. An explicit `--socket` or `--ssh` skips this step. The Mac app also remembers sidebar width and visibility, terminal font size and Option preferences.
+
+In the Mac GUI, drag to select terminal text, then press ⌘C. Shift-click extends a selection. Drag past the top or bottom to scroll. Hold Shift while dragging when the terminal program handles the mouse itself. ⌘-click opens an HTTP or HTTPS link, including live OSC 8 links. The TUI sends drags to programs that request mouse input. Pi copies on release, and Codex copies selected output with Ctrl+C. For ordinary shell output in the Mac TUI, drag and press Ctrl+C. The Mac TUI accepts OSC 52 clipboard writes from local and SSH sessions. The Mac GUI accepts OSC 52 from SSH sessions.
+
+In the Mac GUI, press ⌘F to search the terminal and its retained history. Use Return or ⌘G for the next match, Shift+Return or ⇧⌘G for the previous match, and Escape in the find field to close it. ⌘A selects the active screen and its scrollback. In an alternate-screen program it selects the alternate screen. Right-click for Copy, Paste, Select All, Find, and scroll actions. Hold Shift for the menu when the program captures the mouse. Choose **Use Left Option as Alt** or **Use Right Option as Alt** independently. Both start off. An enabled Option key sends Alt shortcuts, including word movement with the arrow keys in a legacy shell. Leave the other side off for accented characters.
 
 | Action | macOS | Linux desktop | TUI |
 | --- | --- | --- | --- |
 | New terminal | ⌘N | Ctrl+Shift+N | Shift+F2 |
+| Previous or next visible terminal | ⌘[ or ⌘] | — | — |
+| Select by sidebar position | ⌘1 through ⌘9 | — | — |
+| Toggle sidebar | ⌘B | — | — |
+| Increase, decrease or reset terminal font | ⌘+ / ⌘− / ⌘0 | — | — |
 | Close Herdrlet | ⌘Q | Close the window | F10 |
 
 In the TUI, F2 goes to the focused program. Shift+Enter, Alt+Enter and Alt+↑ pass through when the outer terminal distinguishes them. Use Ctrl+J for a new line in Codex or Pi if the outer terminal sends plain Enter.
@@ -89,15 +97,21 @@ Drag the sidebar’s right edge to adjust its width on desktop. Click the sideba
 
 At widths below 408 points the sidebar hides automatically. Click the sidebar icon to open the sidebar over the terminal, then choose a row. Widening the client restores the previous sidebar setting and width.
 
-A terminal keeps its assigned name. Otherwise its label follows the current folder for a shell, or the running program and folder for an app such as **Codex · herdrlet**. The sidebar shows Herdr’s reported status as a colored text label beside each terminal.
+A terminal keeps its assigned name. Otherwise its label uses the reported title, then the folder or the running program and folder. The sidebar shows the reported status and elapsed time. Right-click a row or long-press it on mobile to **Pin** or **Unpin** within that machine.
 
-**Reconnect** appears if the connection fails.
+**Done** marks a completed turn you haven’t seen. Opening its output in the foreground, including an explicit View Only visit, updates the shared read marker. Restoring a window at startup leaves the marker alone.
+
+After a temporary disconnect, Herdrlet checks that the same Core and process are still available and retries with increasing delays. If another device has taken over at a different size, the restored view follows its grid in View Only. **Reconnect** lets you retry a failed connection. Herdrlet warns when an SSH host reports that programs will stop at the last logout.
+
+### Drop or paste Finder files
+
+In the Mac GUI, drop files onto the terminal or copy them in Finder and press ⌘V. A local shell gets quoted paths. For SSH, confirm the target machine and number of files. Core receives regular files in order, up to 8 MiB each. The paths are pasted together only if the whole transfer succeeds and the same terminal is still selected. Changing terminals cancels the pending paste. Files already received stay on the host.
 
 ### Paste an image
 
 Copy a screenshot or a single image, then focus the terminal. On Mac you can also copy a PNG, JPEG, GIF, WebP or TIFF file in Finder.
 
-- **Mac GUI and TUI** — Press ⌘V. The GUI also supports right-click **Paste**. In the TUI, the outer terminal handles ⌘V first. Screenshots and Finder copies work in Ghostty 1.4. Use Ctrl+V in either client to pick the image from mixed content or if your terminal consumes ⌘V. With no image, Ctrl+V goes to the program.
+- **Mac GUI and TUI** — Press ⌘V for a screenshot. The GUI also supports right-click **Paste**. For Finder items, the GUI follows the file behavior above. In the TUI, the outer terminal handles ⌘V first. Screenshots and single Finder images work in Ghostty 1.4. Use Ctrl+V in either client to pick the image from mixed content or if your terminal consumes ⌘V. With no image, Ctrl+V goes to the program.
 - **iPhone and iPad** — Tap **Paste** in the terminal key row or press ⌘V on a hardware keyboard. These pick the image if the clipboard also offers text. Allow clipboard access if prompted.
 
 Herdrlet sends one image up to 8 MiB to the selected terminal's host, including over SSH. A path copied as plain text stays text. The host needs no graphical clipboard or X11 forwarding. Core keeps the file with that terminal until its record is removed. Herdrlet pastes the host path followed by a space, leaving the draft unsubmitted. Codex can show an image marker and Pi can show the full path.
@@ -109,7 +123,7 @@ The iOS app connects directly to machines running Herdr Core over SSH. Install C
 1. Tap **+** in **Hosts** and enter `user@host` or `user@host:port`.
 2. Tap **Copy SSH Key** and add that public key to `~/.ssh/authorized_keys` for the account on the host. Each iPhone or iPad keeps its own private key in its device Keychain.
 3. Tap **Connect** and compare the displayed fingerprint with the host's SSH fingerprint before trusting it. The app rejects later changes to the trusted key. The device must be able to reach the host. Allow Local Network access when iOS asks for permission to connect to a LAN address.
-4. Tap a terminal to attach. When returning from the background, Herdrlet reconnects to the terminal that was open. The remote process keeps running during the gap. A fresh app launch restores the saved machines.
+4. Tap a terminal to attach. When returning from the background, Herdrlet reconnects to the terminal that was open. The remote process stays on its host, subject to the host’s logout policy. A fresh app launch restores the saved machines.
 
 ### Build the iOS app
 

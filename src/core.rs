@@ -11,7 +11,8 @@ use tokio::{
 };
 
 use crate::wire::{
-    AUTOMATIC_INPUT, CLOSE, CREDIT, Connection, DATA, Endpoint, RESIZE, read_frame, write_frame,
+    AUTOMATIC_INPUT, CLOSE, CREDIT, Connection, DATA, Endpoint, FACTS, FOCUS, RESIZE, read_frame,
+    write_frame,
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
@@ -23,6 +24,19 @@ pub const MAX_PUT_BYTES: usize = 8 << 20;
 #[derive(Clone, Deserialize)]
 pub struct Terminal {
     pub address: String,
+    #[serde(default)]
+    created_ms: u64,
+    #[serde(default)]
+    cols: u16,
+    #[serde(default)]
+    rows: u16,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub turn: u64,
+    pub status_ms: Option<u64>,
     name: Option<String>,
     #[serde(default)]
     argv: Vec<String>,
@@ -34,10 +48,61 @@ pub struct Terminal {
     pid: Option<u32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
+pub struct Identity {
+    pub core_id: String,
+    pub created_ms: u64,
+    pub pid: Option<u32>,
+}
+
+impl Identity {
+    pub fn known(&self) -> bool {
+        !self.core_id.is_empty() && self.created_ms != 0 && self.pid.is_some()
+    }
+}
+
 impl Terminal {
+    fn grid(&self) -> Grid {
+        Grid {
+            cols: self.cols,
+            rows: self.rows,
+        }
+    }
+
+    pub fn identity(&self, core_id: &str) -> Identity {
+        Identity {
+            core_id: core_id.to_owned(),
+            created_ms: self.created_ms,
+            pid: self.pid,
+        }
+    }
+
+    pub fn seen(&self) -> Option<u64> {
+        self.labels.get("herdr.seen")?.parse().ok()
+    }
+
+    pub fn pinned(&self) -> bool {
+        self.labels
+            .get("herdr.pinned")
+            .is_some_and(|s| !s.is_empty())
+    }
+
+    pub fn directory(&self) -> Option<&str> {
+        self.foreground
+            .as_ref()
+            .map(|f| f.cwd.as_str())
+            .into_iter()
+            .chain([self.cwd.as_str()])
+            .find(|path| Path::new(path).is_absolute() && !path.contains('\0'))
+    }
+
     pub fn label(&self) -> String {
         if let Some(name) = self.name.as_deref() {
             return name.to_owned();
+        }
+        let title = self.title.trim();
+        if !title.is_empty() && !title.chars().any(char::is_control) {
+            return title.chars().take(160).collect();
         }
         let foreground = self
             .foreground
@@ -102,12 +167,17 @@ struct Foreground {
 #[derive(Clone, Deserialize)]
 pub struct Status {
     pub state: String,
+    pub kind: Option<String>,
+    pub progress: Option<u8>,
     #[serde(default)]
     app: String,
 }
 
 #[derive(Clone, Default)]
 pub struct Listing {
+    pub core_id: String,
+    pub logout_stops_programs: bool,
+    pub resize_notifications: bool,
     pub terminals: BTreeMap<String, Terminal>,
     pub connected: bool,
     pub notice: Option<String>,
@@ -144,6 +214,15 @@ impl EventLines {
 }
 
 impl Listing {
+    pub fn live(&self, address: &str, expected: &Identity) -> Option<&Terminal> {
+        self.terminals.get(address).filter(|t| {
+            t.available()
+                && self.core_id == expected.core_id
+                && t.pid == expected.pid
+                && t.created_ms == expected.created_ms
+        })
+    }
+
     fn replace(&mut self, seq: u64, terminals: Vec<Terminal>) {
         self.seq = seq;
         self.terminals = terminals
@@ -187,15 +266,25 @@ impl Listing {
             Some("finished" | "removed") => {
                 self.terminals.remove(address);
             }
-            Some("lost" | "status") => {
+            Some(kind @ ("lost" | "status" | "labels" | "turn" | "title")) => {
                 let Some(terminal) = self.terminals.get_mut(address) else {
                     return Ok(false);
                 };
-                if params["type"] == "lost" {
-                    terminal.pid = None;
-                    terminal.foreground = None;
-                } else {
-                    terminal.status = decode_value(data["status"].clone())?;
+                match kind {
+                    "lost" => {
+                        terminal.pid = None;
+                        terminal.foreground = None;
+                    }
+                    "status" => {
+                        terminal.status = decode_value(data["status"].clone())?;
+                        terminal.status_ms = data["status_ms"].as_u64();
+                    }
+                    "turn" => terminal.turn = decode_value(data["turn"].clone())?,
+                    "labels" => terminal.labels = decode_value(data["labels"].clone())?,
+                    "title" => {
+                        terminal.title = data["title"].as_str().unwrap_or_default().to_owned()
+                    }
+                    _ => unreachable!(),
                 }
             }
             Some("foreground") => {
@@ -214,51 +303,99 @@ impl Listing {
     }
 }
 
+// A catalog is a separate stream and may lag behind a restart. Recheck on
+// the connection that is about to resume or upload, before it can have effects.
+async fn verify_terminal(
+    connection: &mut Connection,
+    address: &str,
+    expected: &Identity,
+) -> Result<(), String> {
+    let (current, _) =
+        request::<Terminal>(connection, 1, "terminal.get", json!({"terminal":address})).await?;
+    if !current.available()
+        || current.address != address
+        || current.identity(&expected.core_id) != *expected
+    {
+        return Err("Terminal changed. Select it again.".into());
+    }
+    Ok(())
+}
+
 /// Use a separate connection so a large put never queues ahead of terminal input.
-pub async fn put(
-    endpoint: &Endpoint,
-    terminal: &str,
-    name: &str,
-    bytes: Vec<u8>,
-) -> Result<String, String> {
-    #[derive(Deserialize)]
-    struct Put {
-        bytes: usize,
-        path: String,
+pub struct Uploader {
+    connection: Connection,
+    terminal: String,
+}
+
+impl Uploader {
+    pub async fn connect(
+        endpoint: &Endpoint,
+        terminal: String,
+        expected: Identity,
+    ) -> Result<Self, String> {
+        let mut connection = endpoint.connect().await?;
+        let features = connection.negotiate().await?;
+        if features.core_id != expected.core_id || !expected.known() {
+            return Err("Host changed before upload".into());
+        }
+        verify_terminal(&mut connection, &terminal, &expected).await?;
+        Ok(Self {
+            connection,
+            terminal,
+        })
     }
 
-    let len = bytes.len();
-    if len > MAX_PUT_BYTES {
-        return Err("Image exceeds 8 MiB".into());
+    pub async fn put(&mut self, name: &str, bytes: Vec<u8>) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Put {
+            bytes: usize,
+            path: String,
+        }
+        let len = bytes.len();
+        if len > MAX_PUT_BYTES {
+            return Err("File exceeds 8 MiB".into());
+        }
+        let params =
+            json!({"terminal": self.terminal, "name": name, "data": STANDARD.encode(bytes)});
+        let (put, _) = request::<Put>(&mut self.connection, 2, "terminal.put", params).await?;
+        if put.bytes != len {
+            return Err("Incomplete upload to Herdr".into());
+        }
+        Ok(put.path)
     }
-    let params = json!({"terminal": terminal, "name": name, "data": STANDARD.encode(bytes)});
-    let (_, _, put, _) = open::<Put>(endpoint, "terminal.put", params).await?;
-    if put.bytes != len {
-        return Err("Incomplete upload to Herdr".into());
-    }
-    Ok(put.path)
 }
 
 pub fn start_shell(
     runtime: &Handle,
     endpoint: Endpoint,
     size: Grid,
+    display: Display,
+    core_id: String,
+    cwd: Option<String>,
 ) -> oneshot::Receiver<Result<Terminal, String>> {
     let (mut outcome, reply) = oneshot::channel();
     runtime.spawn(async move {
         let result = tokio::select! {
             () = outcome.closed() => return,
-            result = launch_shell(&endpoint, size) => result,
+            result = launch_shell(&endpoint, size, display, &core_id, cwd.as_deref()) => result,
         };
         let _ = outcome.send(result);
     });
     reply
 }
 
-async fn launch_shell(endpoint: &Endpoint, size: Grid) -> Result<Terminal, String> {
+async fn launch_shell(
+    endpoint: &Endpoint,
+    size: Grid,
+    display: Display,
+    core_id: &str,
+    cwd: Option<&str>,
+) -> Result<Terminal, String> {
     let mut connection = endpoint.connect().await?;
-    connection.negotiate().await?;
-    let (home, shell) = host_defaults(&mut connection).await?;
+    if connection.negotiate().await?.core_id != core_id {
+        return Err("Herdr Core changed. Check the host before starting a terminal.".into());
+    }
+    let (home, shell) = host_defaults(&mut connection, cwd).await?;
     let flag = if Path::new(&shell)
         .file_name()
         .is_some_and(|name| name == "zsh")
@@ -275,6 +412,8 @@ async fn launch_shell(endpoint: &Endpoint, size: Grid) -> Result<Terminal, Strin
             "argv": [shell, flag],
             "cwd": home,
             "no_parent": true,
+            "labels": {"herdr.seen": "0"},
+            "display": display.json(),
             "size": {"cols": size.cols, "rows": size.rows}
         }),
     )
@@ -288,15 +427,20 @@ struct ExecOutput {
     stdout: String,
 }
 
-async fn host_defaults(connection: &mut Connection) -> Result<(String, String), String> {
-    // The core's working directory can differ from the execution user's HOME.
-    let script =
-        r#"printf '%s\0' "${HOME:?}"; command -v zsh || printf '%s\n' "${SHELL:-/bin/sh}""#;
+async fn host_defaults(
+    connection: &mut Connection,
+    cwd: Option<&str>,
+) -> Result<(String, String), String> {
+    // Pass the preferred path as a separate argument, including quotes and
+    // spaces. Check it before launching: a lost run reply must never retry.
+    let script = r#"dir=${HOME:?}
+if [ -d "$1" ] && [ -x "$1" ]; then dir=$1; fi
+printf '%s\0' "$dir"; command -v zsh || printf '%s\n' "${SHELL:-/bin/sh}""#;
     let (output, _): (ExecOutput, _) = request(
         connection,
         1,
         "machine.exec",
-        json!({"argv": ["/bin/sh", "-c", script], "timeout": 3}),
+        json!({"argv": ["/bin/sh", "-c", script,"herdrlet",cwd.unwrap_or("")], "timeout": 3}),
     )
     .await?;
     let text = if output.code == Some(0) {
@@ -319,11 +463,59 @@ async fn host_defaults(connection: &mut Connection) -> Result<(String, String), 
     Ok((home.into(), shell.into()))
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Label {
+    Seen(u64),
+    Pinned(bool),
+}
+
+impl Label {
+    fn change(self, terminal: &Terminal) -> Option<Value> {
+        match self {
+            Self::Seen(turn)
+                if turn == terminal.turn && terminal.seen().is_none_or(|seen| seen < turn) =>
+            {
+                Some(json!({"herdr.seen": turn.to_string()}))
+            }
+            Self::Pinned(pinned) if terminal.pinned() != pinned => {
+                Some(json!({"herdr.pinned": if pinned { "1" } else { "" }}))
+            }
+            _ => None,
+        }
+    }
+}
+
+struct LabelEdit {
+    address: String,
+    identity: Identity,
+    label: Label,
+    reply: oneshot::Sender<Result<(), String>>,
+}
+
 pub struct Catalog {
     listing: watch::Receiver<Listing>,
+    edits: mpsc::Sender<LabelEdit>,
 }
 
 impl Catalog {
+    pub fn label(
+        &self,
+        address: String,
+        identity: Identity,
+        label: Label,
+    ) -> Result<oneshot::Receiver<Result<(), String>>, String> {
+        let (reply, result) = oneshot::channel();
+        self.edits
+            .try_send(LabelEdit {
+                address,
+                identity,
+                label,
+                reply,
+            })
+            .map_err(|_| "Host is busy or disconnected".to_owned())?;
+        Ok(result)
+    }
+
     pub fn updated(&mut self) -> Option<Listing> {
         let latest = self.listing.borrow_and_update();
         latest.has_changed().then(|| latest.clone())
@@ -331,25 +523,33 @@ impl Catalog {
 
     pub fn start(runtime: &Handle, endpoint: Endpoint) -> Self {
         let (status, listing) = watch::channel(Listing::default());
+        let (edits, requested) = mpsc::channel(16);
         runtime.spawn(async move {
-            if let Err(error) = catalog_loop(&endpoint, &status).await {
+            if let Err(error) = catalog_loop(&endpoint, &status, requested).await {
                 status.send_modify(|list| {
                     list.connected = false;
                     list.notice = Some(error);
                 });
             }
         });
-        Self { listing }
+        Self { listing, edits }
     }
 }
 
-async fn catalog_loop(endpoint: &Endpoint, status: &watch::Sender<Listing>) -> Result<(), String> {
+async fn catalog_loop(
+    endpoint: &Endpoint,
+    status: &watch::Sender<Listing>,
+    mut edits: mpsc::Receiver<LabelEdit>,
+) -> Result<(), String> {
     let result = tokio::select! {
         result = open(endpoint, "events.subscribe", json!({})) => result,
         () = status.closed() => return Ok(()),
     };
-    let (mut connection, _, start, early): (_, _, Subscription, _) = result?;
+    let (mut connection, features, start, early): (_, _, Subscription, _) = result?;
     let mut listing = Listing {
+        core_id: features.core_id,
+        logout_stops_programs: features.logout_stops_programs,
+        resize_notifications: features.resize_notifications,
         connected: true,
         ..Listing::default()
     };
@@ -365,10 +565,38 @@ async fn catalog_loop(endpoint: &Endpoint, status: &watch::Sender<Listing>) -> R
     }
     status.send_replace(listing.clone());
 
+    // Reuse the host subscription for infrequent metadata edits. Keep the
+    // in-progress read alive across writes: cancelling read_exact loses bytes.
+    let mut pending: Option<oneshot::Sender<Result<(), String>>> = None;
+    let mut deadline = tokio::time::Instant::now();
     loop {
-        let frame = tokio::select! {
-            result = read_frame(&mut connection.reader) => result,
-            () = status.closed() => return Ok(()),
+        let frame = {
+            let incoming = read_frame(&mut connection.reader);
+            tokio::pin!(incoming);
+            loop {
+                tokio::select! {
+                    result = &mut incoming => break result,
+                    () = status.closed() => return Ok(()),
+                    () = tokio::time::sleep_until(deadline), if pending.is_some() => {
+                        return Err("Terminal label update timed out".into());
+                    }
+                    edit = edits.recv(), if pending.is_none() => {
+                        let Some(edit) = edit else { return Ok(()) };
+                        let Some(terminal) = listing.live(&edit.address, &edit.identity) else {
+                            let _ = edit.reply.send(Err("Terminal has changed".into()));
+                            continue;
+                        };
+                        let Some(labels) = edit.label.change(terminal) else {
+                            let _ = edit.reply.send(Ok(()));
+                            continue;
+                        };
+                        send_rpc(&mut connection.writer, 2, "terminal.label",
+                            json!({"terminal":edit.address,"labels":labels})).await?;
+                        pending = Some(edit.reply);
+                        deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
+                    }
+                }
+            }
         };
         let frame = match frame {
             Ok(frame) => frame,
@@ -378,7 +606,12 @@ async fn catalog_loop(endpoint: &Endpoint, status: &watch::Sender<Listing>) -> R
                     .await);
             }
         };
-        if frame.channel == start.channel {
+        if frame.channel == 0
+            && frame.kind == DATA
+            && let Some(done) = pending.take()
+        {
+            let _ = done.send(reply::<Value>(&frame.payload, 2).map(|_| ()));
+        } else if frame.channel == start.channel {
             match frame.kind {
                 DATA => {
                     if lines.apply(&mut listing, &frame.payload)? {
@@ -407,6 +640,18 @@ pub struct Grid {
 }
 
 impl Grid {
+    fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let &[a, b, c, d] = bytes else {
+            return Err("Invalid observer grid".into());
+        };
+        let cols = u16::from_le_bytes([a, b]);
+        let rows = u16::from_le_bytes([c, d]);
+        if cols == 0 || rows == 0 {
+            return Err("Empty observer grid".into());
+        }
+        Ok(Self { cols, rows })
+    }
+
     fn encode(self) -> [u8; 4] {
         let [c0, c1] = self.cols.to_le_bytes();
         let [r0, r1] = self.rows.to_le_bytes();
@@ -414,39 +659,81 @@ impl Grid {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Display {
+    pub fg: u32,
+    pub bg: u32,
+    pub cell: Option<[u32; 2]>,
+}
+
+impl Display {
+    fn json(self) -> Value {
+        let fg = format!("#{:06x}", self.fg);
+        let mut facts = json!({"fg": fg, "bg": format!("#{:06x}", self.bg), "cursor": fg});
+        if let Some(cell) = self.cell {
+            facts["cell"] = json!(cell);
+        }
+        facts
+    }
+}
+
 pub enum ViewerCommand {
+    Focus(bool),
+    Facts(Display),
     Input(Vec<u8>),
     Automatic(Vec<u8>),
     Resize(Grid),
     Consumed(u32),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachMode {
+    Control,
+    Observe,
+    Resume,
+}
+
+pub struct AttachRequest {
+    pub terminal: String,
+    pub identity: Identity,
+    pub grid: Grid,
+    pub display: Display,
+    pub history: usize,
+    pub mode: AttachMode,
+}
+
 pub enum ViewerEvent {
-    Attached,
+    Attached { observing: bool },
+    Grid(Grid),
     Output(Vec<u8>),
+    Ended(String),
     Closed(String),
 }
 
 pub struct Attachment {
-    pub commands: mpsc::Sender<ViewerCommand>,
+    commands: mpsc::Sender<ViewerCommand>,
     pub events: mpsc::Receiver<ViewerEvent>,
 }
 
 impl Attachment {
-    pub fn start(
-        runtime: &Handle,
-        endpoint: Endpoint,
-        terminal: String,
-        grid: Grid,
-        history: usize,
-    ) -> Self {
+    pub fn send(&self, command: ViewerCommand) -> Result<(), String> {
+        use mpsc::error::TrySendError;
+        match self.commands.try_send(command) {
+            // The worker queues Ended/Closed before exit. Let that event
+            // decide whether to reconnect, even if a key or credit races it.
+            Ok(()) | Err(TrySendError::Closed(_)) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                Err("Terminal connection could not keep up. Open it again.".into())
+            }
+        }
+    }
+
+    pub fn start(runtime: &Handle, endpoint: Endpoint, request: AttachRequest) -> Self {
         // A TUI can deliver a burst of individual key events in a single turn.
         let (commands, requested) = mpsc::channel(256);
         let (events, received) = mpsc::channel(8);
         runtime.spawn(async move {
-            if let Err(error) =
-                attach_loop(&endpoint, &terminal, grid, history, &events, requested).await
-            {
+            if let Err(error) = attach_loop(&endpoint, request, &events, requested).await {
                 let _ = events.send(ViewerEvent::Closed(error)).await;
             }
         });
@@ -460,35 +747,90 @@ impl Attachment {
 #[derive(Deserialize)]
 struct Attached {
     channel: u32,
+    terminal: Terminal,
     #[serde(default)]
     automatic_input: bool,
+    #[serde(default)]
+    resize_notifications: bool,
+}
+
+impl AttachRequest {
+    async fn connect(
+        &self,
+        endpoint: &Endpoint,
+        mode: AttachMode,
+    ) -> Result<(Connection, Attached, bool), String> {
+        let mut connection = endpoint.connect().await?;
+        let features = connection.negotiate().await?;
+        if features.core_id != self.identity.core_id {
+            return Err("Herdr Core changed. Select the terminal again.".into());
+        }
+        if mode == AttachMode::Resume {
+            verify_terminal(&mut connection, &self.terminal, &self.identity).await?;
+        }
+        let observing = mode == AttachMode::Observe;
+        if observing && !features.resize_notifications {
+            return Err("Read-only viewing requires Core resize notifications".into());
+        }
+        let mut params = json!({
+            "terminal": self.terminal,
+            "cols": self.grid.cols,
+            "rows": self.grid.rows,
+            "history": self.history,
+            "observe": observing,
+        });
+        if observing {
+            params["resize_notifications"] = json!(true);
+        } else {
+            params["display"] = self.display.json();
+            params["resumed"] = json!(mode == AttachMode::Resume);
+        }
+        let (attached, _) =
+            request::<Attached>(&mut connection, 2, "terminal.attach", params).await?;
+        if observing && !attached.resize_notifications {
+            return Err("The connection cannot follow read-only grid changes".into());
+        }
+        if attached.terminal.address != self.terminal
+            || attached.terminal.identity(&features.core_id) != self.identity
+            || !attached.terminal.available()
+        {
+            return Err("Terminal changed. Select it again.".into());
+        }
+        let automatic = features.automatic_input && attached.automatic_input;
+        Ok((connection, attached, automatic))
+    }
 }
 
 async fn attach_loop(
     endpoint: &Endpoint,
-    terminal: &str,
-    grid: Grid,
-    history: usize,
+    request: AttachRequest,
     events: &mpsc::Sender<ViewerEvent>,
     mut requested: mpsc::Receiver<ViewerCommand>,
 ) -> Result<(), String> {
-    let params = json!({
-        "terminal": terminal,
-        "cols": grid.cols,
-        "rows": grid.rows,
-        "history": history,
-        "observe": false,
-    });
-    let result = tokio::select! {
-        result = open(endpoint, "terminal.attach", params) => result,
-        () = events.closed() => return Ok(()),
+    let mut mode = request.mode;
+    let (mut connection, attached, use_automatic_input) = loop {
+        let result = tokio::select! {
+            result = request.connect(endpoint, mode) => result?,
+            () = events.closed() => return Ok(()),
+        };
+        // A different active viewer kept its grid. Resume without taking it
+        // back or decoding the other viewer's paint at our dimensions.
+        if mode == AttachMode::Resume && result.1.terminal.grid() != request.grid {
+            mode = AttachMode::Observe;
+            continue;
+        }
+        break result;
     };
-    let (mut connection, features, attached, _): (_, _, Attached, _) = result?;
-    let use_automatic_input = features.automatic_input && attached.automatic_input;
-    if events.send(ViewerEvent::Attached).await.is_err() {
+    let observing = mode == AttachMode::Observe;
+    if events
+        .send(ViewerEvent::Attached { observing })
+        .await
+        .is_err()
+    {
         return Ok(());
     }
     let channel = attached.channel;
+    let mut have_grid = !observing;
     'stream: loop {
         let frame = {
             let incoming = read_frame(&mut connection.reader);
@@ -505,6 +847,16 @@ async fn attach_loop(
                 match command {
                     ViewerCommand::Consumed(bytes) => {
                         credit(&mut connection.writer, channel, bytes).await?
+                    }
+                    // Even automatic replies and focus would count as activity
+                    // on a legacy path. Observer streams only return credit.
+                    _ if observing => continue,
+                    ViewerCommand::Focus(focused) => {
+                        send(&mut connection.writer, channel, FOCUS, &[u8::from(focused)]).await?
+                    }
+                    ViewerCommand::Facts(display) => {
+                        let facts = display.json().to_string();
+                        send(&mut connection.writer, channel, FACTS, facts.as_bytes()).await?
                     }
                     ViewerCommand::Resize(size) => {
                         send(&mut connection.writer, channel, RESIZE, &size.encode()).await?
@@ -535,8 +887,21 @@ async fn attach_loop(
             continue;
         }
         let event = match frame.kind {
+            RESIZE if observing => {
+                have_grid = true;
+                ViewerEvent::Grid(Grid::decode(&frame.payload)?)
+            }
+            DATA if !have_grid => return Err("Observer paint arrived before its grid".into()),
             DATA => ViewerEvent::Output(frame.payload),
-            CLOSE => return Err(close_reason(&frame.payload, "Terminal detached")),
+            CLOSE => {
+                let _ = events
+                    .send(ViewerEvent::Ended(close_reason(
+                        &frame.payload,
+                        "Terminal detached",
+                    )))
+                    .await;
+                return Ok(());
+            }
             _ => continue,
         };
         if events.send(event).await.is_err() {
@@ -666,14 +1031,110 @@ fn close_reason(bytes: &[u8], fallback: &str) -> String {
     reason.unwrap_or_else(|| fallback.to_owned())
 }
 
+#[cfg(all(test, not(target_os = "ios")))]
+mod live;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn worker_shutdown_takes_precedence_over_a_racing_send() {
+        let (commands, receive) = mpsc::channel(1);
+        let (send, events) = mpsc::channel(1);
+        let mut viewer = Attachment { commands, events };
+        viewer.send(ViewerCommand::Input(vec![1])).unwrap();
+        assert!(viewer.send(ViewerCommand::Input(vec![2])).is_err());
+        drop(receive);
+        send.try_send(ViewerEvent::Closed("connection reset".into()))
+            .unwrap();
+        viewer.send(ViewerCommand::Consumed(1)).unwrap();
+        assert!(
+            matches!(viewer.events.try_recv(), Ok(ViewerEvent::Closed(reason)) if reason == "connection reset")
+        );
+    }
+
+    #[test]
+    fn observer_grids_must_be_complete_and_nonempty() {
+        let grid = Grid {
+            cols: 315,
+            rows: 23,
+        };
+        assert_eq!(Grid::decode(&grid.encode()).unwrap(), grid);
+        for bytes in [
+            &[2, 0, 0][..],
+            &[0, 0, 1, 0],
+            &[1, 0, 0, 0],
+            &[1, 0, 1, 0, 1],
+        ] {
+            assert!(Grid::decode(bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn status_title_turn_and_labels_share_the_event_sequence() {
+        let mut l = Listing::default();
+        for (seq, kind, data) in [
+            (
+                1,
+                "created",
+                json!({"address":"t1","state":"live","created_ms":80,"pid":63}),
+            ),
+            (
+                2,
+                "status",
+                json!({"status":{"state":"idle"},"status_ms":107}),
+            ),
+            (3, "turn", json!({"turn":2})),
+            (4, "title", json!({"title":"Build output"})),
+            (
+                5,
+                "labels",
+                json!({"labels":{"herdr.pinned":"1","herdr.seen":"1"}}),
+            ),
+        ] {
+            assert!(
+                l.apply(&notification(
+                    "event",
+                    json!({
+                        "type":kind,"seq":seq,"terminal":"t1","data":data
+                    })
+                ))
+                .unwrap()
+            );
+        }
+        let t = &l.terminals["t1"];
+        assert_eq!((t.turn, t.seen(), t.status_ms), (2, Some(1), Some(107)));
+        assert!(t.pinned());
+        assert_eq!(t.label(), "Build output");
+        assert_ne!(t.identity("a"), t.identity("b"));
+        assert!(t.identity("a").known());
+        assert_eq!(Label::Seen(2).change(t), Some(json!({"herdr.seen":"2"})));
+        assert!(Label::Seen(1).change(t).is_none());
+        assert_eq!(
+            Label::Pinned(false).change(t),
+            Some(json!({"herdr.pinned":""}))
+        );
+        assert!(
+            l.apply(&notification(
+                "event",
+                json!({
+                    "type":"labels","seq":6,"terminal":"t1","data":{"labels":{"herdr.seen":"3"}}
+                })
+            ))
+            .unwrap()
+        );
+        assert!(!l.terminals["t1"].pinned());
+        assert!(Label::Seen(2).change(&l.terminals["t1"]).is_none());
+    }
+
+    #[test]
     fn final_connection_error_survives_sender_drop() {
         let (status, listing) = watch::channel(Listing::default());
-        let mut catalog = Catalog { listing };
+        let mut catalog = Catalog {
+            listing,
+            edits: mpsc::channel(1).0,
+        };
         status.send_modify(|listing| listing.notice = Some("host key rejected".into()));
         drop(status);
 

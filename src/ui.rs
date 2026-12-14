@@ -4,6 +4,7 @@ mod connection;
 mod mobile;
 mod palette;
 mod paste;
+mod recovery;
 mod sidebar;
 mod terminal_tools;
 
@@ -18,15 +19,15 @@ use nsh_core::{
     desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
     element::{
         AnyElement,
-        desktop::{OpenChange, quit, title_bar, window as app_window},
+        desktop::{OpenChange, quit, title_bar, window as app_window, window_state},
     },
     keymap::When,
-    platform::Idiom,
+    platform::{Idiom, Lifecycle},
     prelude::*,
 };
 use nsh_ghostty::{
-    GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent, LINE_HEIGHT, TUI_SCROLLBAR_COLS,
-    ghostty_terminal,
+    CellMetrics, FONT_SIZE, GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent, LINE_HEIGHT,
+    TUI_SCROLLBAR_COLS, ghostty_terminal,
 };
 use tokio::{runtime::Handle, sync::oneshot};
 
@@ -34,8 +35,11 @@ use self::{connection::ConnectionSetup, palette as colors, sidebar::terminal_sid
 
 use crate::{
     Frontend,
-    core::{Attachment, Grid, Listing, Terminal, ViewerCommand, ViewerEvent, start_shell},
-    hosts::Host,
+    core::{
+        AttachMode, AttachRequest, Attachment, Display, Grid, Label, Listing, Terminal,
+        ViewerCommand, ViewerEvent, start_shell,
+    },
+    hosts::{DesktopPreferences, Host, TerminalTarget},
     wire::Endpoint,
 };
 
@@ -49,6 +53,8 @@ const SIDEBAR_RIGHT_INSET: f32 = 10.0;
 const TITLE_BAR_HEIGHT: f32 = 36.0;
 const UPDATE_PERIOD: Duration = Duration::from_millis(12);
 const GRID_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_INPUT_BYTES: usize = 256 * 1024;
+
 struct Settings {
     runtime: Handle,
     endpoint: Option<Endpoint>,
@@ -106,19 +112,18 @@ struct Viewer {
     attachment: Attachment,
     upload: Option<paste::Upload>,
     grid_wait: Option<(Grid, Instant)>,
-    focus_on_attach: bool,
+    restoring: bool,
+    painted: bool,
+    passive: bool,
+    display: Display,
+    focused: bool,
 }
 
 struct PendingLaunch {
     host: Host,
+    core_id: String,
     outcome: oneshot::Receiver<Result<Terminal, String>>,
     generation: u64,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct TerminalTarget {
-    host: Host,
-    address: String,
 }
 
 #[derive(Clone, Copy)]
@@ -134,11 +139,22 @@ struct WindowState {
     find: terminal_tools::Find,
     terminal_grid: Stored<Option<(u64, Grid)>>,
     selected: Signal<Option<TerminalTarget>>,
+    initial_target: Stored<Option<TerminalTarget>>,
     screen_grid: Signal<Option<Grid>>,
-    viewport: Signal<Option<Grid>>,
-    cell_width: f32,
+    viewport: Memo<Option<Grid>>,
+    extent: Signal<Option<Size<Points>>>,
+    display: Memo<Display>,
+    foreground: Memo<bool>,
+    terminal_focused: Signal<bool>,
+    font_size: Signal<f32>,
+    option_as_alt: Signal<[bool; 2]>,
+    cell: Memo<CellMetrics>,
     scrollbar_cols: f32,
     attached: Signal<bool>,
+    observing: Signal<bool>,
+    seen_turn: Stored<Option<u64>>,
+    recovery: Stored<recovery::Retry>,
+    now_ms: Signal<u64>,
     notice: Signal<String>,
     generation: Signal<u64>,
     #[cfg(feature = "mobile")]
@@ -146,28 +162,51 @@ struct WindowState {
 }
 
 impl WindowState {
+    fn available(self, target: &TerminalTarget) -> bool {
+        self.setup.machine(&target.host).is_some_and(|machine| {
+            machine.listing.with_untracked(|list| {
+                list.connected && list.live(&target.address, &target.identity).is_some()
+            })
+        })
+    }
+
+    fn can_observe(self, host: &Host) -> bool {
+        self.setup.machine(host).is_some_and(|machine| {
+            machine
+                .listing
+                .with_untracked(|list| list.resize_notifications)
+        })
+    }
+
     fn attach(self, target: TerminalTarget) {
-        if self.selected.get_untracked().as_ref() == Some(&target) {
+        if self.selected.get_untracked().as_ref() == Some(&target) && self.attached.get_untracked()
+        {
             self.narrow_sidebar_open.set(false);
+            self.viewer.with(|viewer| {
+                if let Some(viewer) = viewer {
+                    viewer.passive = false;
+                }
+            });
             self.focus_terminal();
             return;
         }
-        if !self.setup.machine(&target.host).is_some_and(|machine| {
-            machine.listing.with_untracked(|list| {
-                list.connected
-                    && list
-                        .terminals
-                        .get(&target.address)
-                        .is_some_and(Terminal::available)
-            })
-        }) {
+        self.choose(target, AttachMode::Control);
+    }
+
+    fn choose(self, target: TerminalTarget, mode: AttachMode) {
+        if !self.available(&target) {
             self.notice.set("Select an available terminal".into());
             return;
         }
-        self.start_attachment(target, true);
+        if mode == AttachMode::Observe && !self.can_observe(&target.host) {
+            self.notice
+                .set("View Only requires Core resize notifications".into());
+            return;
+        }
+        self.start_attachment(target, mode, false);
     }
 
-    fn start_attachment(self, target: TerminalTarget, focus_on_attach: bool) {
+    fn start_attachment(self, target: TerminalTarget, mode: AttachMode, restoring: bool) {
         let Some(endpoint) = self
             .setup
             .machine(&target.host)
@@ -179,50 +218,72 @@ impl WindowState {
             self.notice.set("Terminal view is still opening".into());
             return;
         };
-        self.narrow_sidebar_open.set(false);
-        #[cfg(feature = "mobile")]
-        self.mobile.clear_restore();
-        self.detach("Opening terminal…");
-        self.setup.pick(target.host.clone());
-        self.collapsed_hosts.update(|hosts| {
-            hosts.remove(&target.host);
-        });
+        if restoring {
+            self.generation.update(|n| *n = n.wrapping_add(1));
+        } else {
+            self.narrow_sidebar_open.set(false);
+            self.detach("Opening terminal…");
+            self.setup.pick(target.host.clone());
+            self.collapsed_hosts.update(|hosts| {
+                hosts.remove(&target.host);
+            });
+        }
+        if mode == AttachMode::Observe && settings().frontend.is_mobile() {
+            dismiss_keyboard();
+        }
+        self.observing.set(mode == AttachMode::Observe);
         self.selected.set(Some(target.clone()));
         // The widget debounces layout resizes. Hold the attach grid until
         // the first paint is decoded at the requested geometry.
         self.screen_grid.set(Some(grid));
+        let display = self.display.get_untracked();
+        let request = AttachRequest {
+            terminal: target.address,
+            identity: target.identity,
+            grid,
+            display,
+            history: if terminal_tools::enabled() {
+                2_000
+            } else {
+                200
+            },
+            mode,
+        };
         self.viewer.replace(Some(Viewer {
+            display,
+            focused: false,
+            passive: restoring,
+            restoring,
+            painted: false,
             upload: None,
-            attachment: Attachment::start(
-                &settings().runtime,
-                endpoint,
-                target.address,
-                grid,
-                if terminal_tools::enabled() {
-                    2_000
-                } else {
-                    200
-                },
-            ),
+            attachment: Attachment::start(&settings().runtime, endpoint, request),
             grid_wait: Some((grid, Instant::now() + GRID_TIMEOUT)),
-            focus_on_attach,
         }));
     }
 
-    fn detach_host(self, host: &Host) {
-        if self.has_selection_on(host) {
-            #[cfg(feature = "mobile")]
-            if settings().frontend.is_mobile() {
-                self.mobile.restore_current(self);
-                return;
+    fn set_label(self, target: &TerminalTarget, label: Label) {
+        let Some(machine) = self.setup.machine(&target.host) else {
+            return;
+        };
+        let result = machine.edit_label(target, label);
+        let generation = self.generation.get_untracked();
+        self.setup.await_result(async move {
+            let outcome = match result {
+                Ok(receive) => receive
+                    .await
+                    .unwrap_or_else(|_| Err("Connection closed".into())),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = outcome
+                && generation == self.generation.get_untracked()
+            {
+                self.notice
+                    .set(format!("Couldn’t update terminal label — {error}"));
             }
-            self.detach("Terminal connection closed");
-        }
+        });
     }
 
     fn forget_host(self, host: &Host) {
-        #[cfg(feature = "mobile")]
-        self.mobile.forget(host);
         let canceled_launch = self.pending_launch.with(|pending| {
             if pending.as_ref().is_some_and(|launch| &launch.host == host) {
                 pending.take();
@@ -249,7 +310,11 @@ impl WindowState {
     }
 
     fn detach(self, notice: &str) {
+        self.recovery.replace(recovery::Retry::default());
+        self.observing.set(false);
+        self.seen_turn.replace(None);
         self.find.reset();
+        self.terminal_focused.set(false);
         self.generation
             .update(|value| *value = value.wrapping_add(1));
         self.viewer.replace(None);
@@ -260,40 +325,57 @@ impl WindowState {
     }
 
     fn command(self, command: ViewerCommand) {
-        if !self.attached.get_untracked() {
+        if !self.attached.get_untracked() || self.observing.get_untracked() {
             return;
         }
-        let error = self.viewer.with(|viewer| {
-            viewer
-                .as_ref()
-                .is_some_and(|viewer| viewer.attachment.commands.try_send(command).is_err())
-        });
-        if error {
-            self.detach("Terminal connection could not keep up. Open it again.");
+        let error = self
+            .viewer
+            .with(|viewer| viewer.as_ref()?.attachment.send(command).err());
+        if let Some(error) = error {
+            self.detach(&error);
         }
     }
 
-    fn launch(self, host: Host) {
+    fn launch(self, host: Host, inherit: bool) {
         if self.launching.get_untracked() {
             return;
         }
-        let Some(endpoint) = self
+        let Some(machine) = self
             .setup
             .machine(&host)
-            .filter(|machine| machine.listing.with_untracked(|listing| listing.connected))
-            .and_then(|machine| machine.endpoint)
+            .filter(|m| m.endpoint.is_some() && m.listing.with_untracked(|l| l.connected))
         else {
             self.notice
                 .set("Connect to the machine to start a terminal".into());
             return;
         };
+        let Some(endpoint) = machine.endpoint else {
+            return;
+        };
+        let (core_id, cwd) = machine.listing.with_untracked(|l| {
+            let cwd = self.selected.with_untracked(|selected| {
+                let t = selected.as_ref().filter(|t| inherit && t.host == host)?;
+                l.live(&t.address, &t.identity)?
+                    .directory()
+                    .map(str::to_owned)
+            });
+            (l.core_id.clone(), cwd)
+        });
         let Some(grid) = self.viewport.get_untracked() else {
             self.notice.set("Terminal view is still opening".into());
             return;
         };
         self.pending_launch.replace(Some(PendingLaunch {
             host,
-            outcome: start_shell(&settings().runtime, endpoint, grid),
+            core_id: core_id.clone(),
+            outcome: start_shell(
+                &settings().runtime,
+                endpoint,
+                grid,
+                self.display.get_untracked(),
+                core_id,
+                cwd,
+            ),
             generation: self.generation.get_untracked(),
         }));
         self.launching.set(true);
@@ -310,11 +392,15 @@ impl WindowState {
                     "The launch connection closed. Check the terminal list before retrying.".into(),
                 ),
             };
-            let scope = (pending.host.clone(), pending.generation);
+            let scope = (
+                pending.host.clone(),
+                pending.core_id.clone(),
+                pending.generation,
+            );
             *slot = None;
             Some((scope, result))
         });
-        let Some(((host, generation), result)) = completed else {
+        let Some(((host, core_id, generation), result)) = completed else {
             return false;
         };
         self.launching.set(false);
@@ -323,17 +409,21 @@ impl WindowState {
                 if terminal.available()
                     && generation == self.generation.get_untracked()
                     && self.setup.machine(&host).is_some_and(|machine| {
-                        machine.listing.with_untracked(|list| list.connected)
+                        machine
+                            .listing
+                            .with_untracked(|list| list.connected && list.core_id == core_id)
                     }) =>
             {
                 // A successful run identifies this launch's terminal even if
                 // the event subscription has not published its record yet.
                 self.start_attachment(
                     TerminalTarget {
+                        identity: terminal.identity(&core_id),
                         host,
                         address: terminal.address,
                     },
-                    true,
+                    AttachMode::Control,
+                    false,
                 );
                 return true;
             }
@@ -349,8 +439,7 @@ impl WindowState {
             return;
         }
         self.setup.update(self);
-        #[cfg(feature = "mobile")]
-        if self.mobile.restore(self) {
+        if self.restore_initial() || self.restore() {
             return;
         }
         if self.update_launch() {
@@ -365,6 +454,7 @@ impl WindowState {
         let Some(api) = self.terminal_handle() else {
             return;
         };
+        let mut retry = false;
         let updates = self.viewer.with(|viewer| {
             let Some(viewer) = viewer else { return Ok(()) };
             if let Some((grid, deadline)) = viewer.grid_wait {
@@ -380,49 +470,136 @@ impl WindowState {
                 }
                 viewer.grid_wait = None;
             }
+            // Automatic recovery keeps the same viewing interval. A second
+            // client can mark this turn unread until we actually look again.
+            if viewer.painted && !viewer.passive {
+                self.mark_visible();
+            }
             let mut consumed = 0;
             for _ in 0..8 {
                 match viewer.attachment.events.try_recv() {
-                    Ok(ViewerEvent::Attached) => {
+                    Ok(ViewerEvent::Attached { observing }) => {
+                        self.observing.set(observing);
+                        if observing && self.seen_turn.get().is_some() {
+                            viewer.passive = false;
+                        }
+                        if !viewer.restoring
+                            && let Some(target) = self.selected.get_untracked()
+                        {
+                            self.setup.save_terminal(&target);
+                        }
                         self.attached.set(true);
                         self.notice.set(String::new());
-                        if viewer.focus_on_attach && !self.setup.editing_ssh.get_untracked() {
+                        if !observing
+                            && (!viewer.restoring || !settings().frontend.is_mobile())
+                            && !self.setup.editing_ssh.get_untracked()
+                            && !self.narrow_sidebar_open.get_untracked()
+                        {
                             api.focus();
+                        }
+                    }
+                    Ok(ViewerEvent::Grid(grid)) => {
+                        self.screen_grid.set(Some(grid));
+                        if grid != actual_grid {
+                            viewer.grid_wait = Some((grid, Instant::now() + GRID_TIMEOUT));
+                            break;
                         }
                     }
                     Ok(ViewerEvent::Output(bytes)) => {
                         api.write_bytes(&bytes);
+                        if !viewer.painted {
+                            viewer.painted = true;
+                            self.recovery.replace(recovery::Retry::default());
+                        }
                         consumed += bytes.len() as u32;
                     }
-                    Ok(ViewerEvent::Closed(reason)) => return Err(reason),
+                    Ok(ViewerEvent::Ended(reason)) => return Err(reason),
+                    Ok(ViewerEvent::Closed(reason)) => {
+                        retry = self.attached.get_untracked() || viewer.restoring;
+                        return Err(reason);
+                    }
                     Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
                     Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                        retry = self.attached.get_untracked() || viewer.restoring;
                         return Err("Terminal connection closed".into());
                     }
                 }
             }
+            if self.attached.get_untracked() && !self.observing.get_untracked() {
+                let display = self.display.get_untracked();
+                if display != viewer.display {
+                    viewer.attachment.send(ViewerCommand::Facts(display))?;
+                    viewer.display = display;
+                }
+                let focused = self.view_focused();
+                if focused != viewer.focused {
+                    if !viewer.passive {
+                        viewer.attachment.send(ViewerCommand::Focus(focused))?;
+                    }
+                    viewer.passive = false;
+                    viewer.focused = focused;
+                }
+            }
             if consumed > 0 {
-                self.screen_grid.set(None);
-                viewer
-                    .attachment
-                    .commands
-                    .try_send(ViewerCommand::Consumed(consumed))
-                    .map_err(|error| error.to_string())?;
+                if !self.observing.get_untracked() {
+                    self.screen_grid.set(None);
+                }
+                viewer.attachment.send(ViewerCommand::Consumed(consumed))?;
             }
             Ok(())
         });
         if let Err(error) = updates {
-            #[cfg(feature = "mobile")]
-            if settings().frontend.is_mobile() && self.attached.get_untracked() {
-                self.mobile.restore_current(self);
-                return;
+            if retry {
+                self.recover(&error);
+            } else {
+                self.detach(&error);
             }
-            self.detach(&error);
         }
+    }
+
+    fn mark_visible(self) {
+        if !self.view_focused() {
+            self.seen_turn.replace(None);
+            return;
+        }
+        self.selected.with_untracked(|target| {
+            let Some(target) = target else { return };
+            let Some(machine) = self.setup.machine(&target.host) else {
+                return;
+            };
+            let mark = machine.listing.with_untracked(|list| {
+                let t = list.live(&target.address, &target.identity)?;
+                if !list.connected || self.seen_turn.get() == Some(t.turn) {
+                    return None;
+                }
+                self.seen_turn.replace(Some(t.turn));
+                t.seen().is_none_or(|seen| seen < t.turn).then_some(t.turn)
+            });
+            if let Some(turn) = mark {
+                self.set_label(target, Label::Seen(turn));
+            }
+        });
+    }
+
+    fn view_focused(self) -> bool {
+        #[cfg(all(feature = "tui", not(target_os = "ios")))]
+        if settings().frontend.is_tui() && !crate::tui::focused() {
+            return false;
+        }
+        self.foreground.get_untracked()
+            && !self.setup.editing_ssh.get_untracked()
+            && !self.narrow_sidebar_open.get_untracked()
+            && (self.observing.get_untracked()
+                || self.terminal_focused.get_untracked()
+                || self.find.focused.get_untracked()
+                || self.find.focus_pending.get_untracked()
+                || settings().frontend.is_tui()
+                || settings().frontend.is_mobile())
     }
 
     fn focus_terminal(self) {
         if !self.setup.editing_ssh.get_untracked()
+            && !self.observing.get_untracked()
             && self.attached.get_untracked()
             && (!settings().frontend.is_mobile() || !self.narrow_sidebar_open.get_untracked())
             && let Some(api) = self.terminal_handle()
@@ -442,11 +619,46 @@ impl WindowState {
     }
 }
 
+fn native_display(dark: bool, cell: CellMetrics, scale: f32) -> Display {
+    let (fg, bg) = nsh_ghostty::default_colors(dark);
+    Display {
+        fg,
+        bg,
+        cell: Some(cell.pixels(scale)),
+    }
+}
+
 #[component]
 fn ClientWindow() -> impl IntoElement {
     let mobile = settings().frontend.is_mobile();
     let setup = ConnectionSetup::new(settings().endpoint.clone());
-    let cell_width = nsh_ghostty::cell_width(settings().frontend.is_tui());
+    let tui = settings().frontend.is_tui();
+    let (prefs, initial_target) = setup.desktop();
+    let font_size = signal(
+        prefs
+            .font_size
+            .map_or(FONT_SIZE, |size| f32::from(size.clamp(8, 32))),
+    );
+    let cell = computed(move || CellMetrics::measure(tui, font_size.get()));
+    let scrollbar_cols = if tui {
+        f32::from(TUI_SCROLLBAR_COLS)
+    } else {
+        0.
+    };
+    let extent = signal(None::<Size<Points>>);
+    let viewport = computed(move || {
+        extent.get().map(|size| {
+            let cell = cell.get();
+            Grid {
+                cols: (size.width.0 / cell.width - scrollbar_cols)
+                    .floor()
+                    .clamp(1., u16::MAX as f32) as u16,
+                rows: (size.height.0 / cell.height)
+                    .floor()
+                    .clamp(1., u16::MAX as f32) as u16,
+            }
+        })
+    });
     let state = WindowState {
         setup,
         collapsed_hosts: signal(HashSet::new()),
@@ -459,15 +671,34 @@ fn ClientWindow() -> impl IntoElement {
         find: terminal_tools::Find::new(),
         terminal_grid: stored(None),
         selected: signal(None),
+        initial_target: stored(initial_target),
         screen_grid: signal(None),
-        viewport: signal(None),
-        cell_width,
-        scrollbar_cols: if settings().frontend.is_tui() {
-            f32::from(TUI_SCROLLBAR_COLS)
-        } else {
-            0.0
-        },
+        viewport,
+        extent,
+        terminal_focused: signal(false),
+        foreground: computed(|| {
+            lifecycle() == Lifecycle::Active
+                && window_state().is_none_or(|s| s.visible && s.focused && !s.minimized)
+        }),
+        display: computed(move || {
+            #[cfg(all(feature = "tui", not(target_os = "ios")))]
+            if settings().frontend.is_tui() {
+                // Re-sample the outer terminal's pixel grid after a resize.
+                extent.get();
+                return crate::tui::display(dark());
+            }
+            let scale = window_state().map_or_else(pixel_ratio, |s| s.scale_factor);
+            native_display(dark(), cell.get(), scale)
+        }),
+        cell,
+        font_size,
+        option_as_alt: signal(prefs.option_as_alt),
+        scrollbar_cols,
         attached: signal(false),
+        observing: signal(false),
+        seen_turn: stored(None),
+        recovery: stored(recovery::Retry::default()),
+        now_ms: signal(activity::now_ms()),
         notice: signal(String::new()),
         generation: signal(0),
         #[cfg(feature = "mobile")]
@@ -477,8 +708,35 @@ fn ClientWindow() -> impl IntoElement {
     if mobile {
         state.mobile.observe_lifecycle(state);
     }
-    let prefers_sidebar_open = signal(true);
-    let preferred_sidebar_width = signal(DEFAULT_SIDEBAR_WIDTH);
+    let prefers_sidebar_open = signal(!prefs.sidebar_hidden);
+    let preferred_sidebar_width =
+        signal(prefs.sidebar_width.map_or(DEFAULT_SIDEBAR_WIDTH, |width| {
+            f32::from(width).max(MIN_SIDEBAR_WIDTH)
+        }));
+    if terminal_tools::enabled() {
+        // Ignore the first layout and coalesce a drag or a run of zoom keys.
+        let pending = stored(None::<Spawned<()>>);
+        let previous = stored(None);
+        effect(move || {
+            let next = DesktopPreferences {
+                sidebar_width: Some(preferred_sidebar_width.get().round() as u16),
+                sidebar_hidden: !prefers_sidebar_open.get(),
+                font_size: Some(font_size.get() as u8),
+                option_as_alt: state.option_as_alt.get(),
+            };
+            if previous
+                .replace(Some(next))
+                .is_some_and(|prev| prev != next)
+            {
+                if let Some(task) = pending.replace(None) {
+                    task.cancel();
+                }
+                pending.replace(Some(set_timeout(Duration::from_millis(180), move || {
+                    setup.save_desktop(next);
+                })));
+            }
+        });
+    }
     let window_width = signal(DEFAULT_WINDOW_WIDTH);
     let sidebar_fits = computed(move || {
         if mobile {
@@ -525,6 +783,9 @@ fn ClientWindow() -> impl IntoElement {
     // One pass can consume several Core frames. Publish the UI changes
     // together while Ghostty still sees each byte in stream order.
     set_interval(UPDATE_PERIOD, move || batch(|| state.update()));
+    set_interval(Duration::from_secs(15), move || {
+        state.now_ms.set(activity::now_ms())
+    });
 
     let press_sidebar_button = move || {
         if setup.editing_ssh.get_untracked() {
@@ -560,11 +821,11 @@ fn ClientWindow() -> impl IntoElement {
                 .selected
                 .get_untracked()
                 .map_or_else(|| setup.active.get_untracked(), |target| target.host);
-            state.launch(host);
+            state.launch(host, true);
         }
     });
     if terminal_tools::enabled() {
-        terminal_tools::bind_keys(state, input_blocked, shortcuts);
+        terminal_tools::bind_keys(state, input_blocked, shortcuts, press_sidebar_button);
     }
     effect(move || {
         if input_blocked.get() || state.find.focused.get() || state.find.focus_pending.get() {
@@ -743,17 +1004,20 @@ fn terminal_panel(
                 .min_h(px(0.0))
                 .overflow_hidden()
                 .when(tui, |panel| terminal_tools::tui_keys(panel, state.terminal))
+                .when(terminal_tools::enabled(), |panel| {
+                    #[cfg(target_os = "macos")]
+                    let panel =
+                        panel.on_file_drop(move |event: &nsh_core::element::FileDropEvent| {
+                            if !input_blocked.get_untracked() && !state.find.focused.get_untracked()
+                            {
+                                paste::drop_files(state, event);
+                            }
+                        });
+                    panel
+                })
                 .on_layout(move |bounds: &Bounds<Points>| {
-                    let next = Grid {
-                        cols: (bounds.size.width.0 / state.cell_width - state.scrollbar_cols)
-                            .floor()
-                            .clamp(1.0, u16::MAX as f32) as u16,
-                        rows: (bounds.size.height.0 / LINE_HEIGHT)
-                            .floor()
-                            .clamp(1.0, u16::MAX as f32) as u16,
-                    };
-                    if state.viewport.get_untracked() != Some(next) {
-                        state.viewport.set(Some(next));
+                    if state.extent.get_untracked() != Some(bounds.size) {
+                        state.extent.set(Some(bounds.size));
                     }
                 })
                 .child(when(
@@ -767,7 +1031,7 @@ fn terminal_panel(
                                 })
                                 .w(move || pane_size(state, true))
                                 .h(move || {
-                                    px(LINE_HEIGHT
+                                    px(state.cell.get().height
                                         * (f32::from(state.measured_viewport().rows) + 0.1))
                                 })
                                 .child(dynamic(move || terminal_view(state, input_blocked))),
@@ -825,6 +1089,9 @@ fn terminal_panel(
                     move || {
                         text(move || {
                             let notice = state.notice.get();
+                            if notice.is_empty() && state.observing.get() {
+                                return "View only".to_string();
+                            }
                             if notice.is_empty()
                                 && !sidebar_open.get()
                                 && let Some(target) = state.selected.get()
@@ -840,6 +1107,24 @@ fn terminal_panel(
                         .text_color(colors::SECONDARY)
                     },
                 ))
+                .child(when(
+                    move || state.observing.get() && state.attached.get() && !find_open(),
+                    move || {
+                        sidebar::sidebar_button(
+                            text("Take Control")
+                                .text_size(px(12.))
+                                .text_color(colors::TEXT),
+                            "Take Control",
+                            move || {
+                                if let Some(target) = state.selected.get_untracked() {
+                                    state.choose(target, AttachMode::Control);
+                                }
+                            },
+                        )
+                        .bg(colors::CONTROL)
+                        .flex_shrink_0()
+                    },
+                ))
                 .when(tui, |footer| {
                     footer.child(
                         text("F10 Exit")
@@ -851,7 +1136,12 @@ fn terminal_panel(
                 }),
         )
         .child(when(
-            move || settings().frontend.is_mobile() && state.attached.get() && !input_blocked.get(),
+            move || {
+                settings().frontend.is_mobile()
+                    && state.attached.get()
+                    && !state.observing.get()
+                    && !input_blocked.get()
+            },
             move || {
                 #[cfg(feature = "mobile")]
                 return mobile::keyboard_keys(state);
@@ -862,9 +1152,10 @@ fn terminal_panel(
 }
 
 fn terminal_choices(list: &Listing) -> impl Iterator<Item = (&Terminal, String)> {
-    list.terminals
-        .values()
-        .filter(|terminal| terminal.available())
+    let live = || list.terminals.values().filter(|t| t.available());
+    live()
+        .filter(|t| t.pinned())
+        .chain(live().filter(|t| !t.pinned()))
         .scan(BTreeMap::new(), |counts, terminal| {
             let name = terminal.label();
             let count = counts.entry(name.clone()).or_insert(0);
@@ -883,15 +1174,25 @@ fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
     let generation = state.generation.get();
     let width = move || pane_size(state, true);
     let height = move || pane_size(state, false);
+    let option_side = signal(0u8);
+    #[cfg(all(target_os = "macos", feature = "desktop"))]
+    if terminal_tools::enabled() {
+        nsh_core::element::on_host_event(crate::desktop::OPTION_EVENT, move |value| {
+            option_side.set(value.as_u64().unwrap_or_default() as u8);
+        });
+    }
     let on_data = move |bytes: &[u8], automatic: bool| {
-        if state.generation.get_untracked() != generation {
+        if state.generation.get_untracked() != generation || state.observing.get_untracked() {
             return;
         }
-        if !automatic && (input_blocked.get_untracked() || state.find.focus_pending.get_untracked())
+        if !automatic
+            && (input_blocked.get_untracked()
+                || state.find.focused.get_untracked()
+                || state.find.focus_pending.get_untracked())
         {
             return;
         }
-        if bytes.len() > 256 * 1024 {
+        if bytes.len() > MAX_INPUT_BYTES {
             if state.attached.get_untracked() {
                 state.notice.set("Terminal input exceeds 256 KiB".into());
             }
@@ -922,6 +1223,42 @@ fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
         .key(generation.to_string())
         .component_ref(&state.terminal)
         .tui(settings().frontend.is_tui())
+        .font_size(move || state.font_size.get())
+        .option_as_alt(move || {
+            let [left, right] = state.option_as_alt.get();
+            match option_side.get() {
+                2 => right,
+                3 => left || right,
+                // Unsided Option events use the primary (left) setting.
+                _ => left,
+            }
+        })
+        .external_reports(true)
+        // A remote program may retain RGB text from a different appearance.
+        .minimum_contrast(4.5)
+        .read_only(move || state.observing.get())
+        .on_open_link(move |uri: &SharedString| {
+            if terminal_tools::enabled()
+                && state.generation.get_untracked() == generation
+                && state.attached.get_untracked()
+                && !input_blocked.get_untracked()
+            {
+                let result = open_url(uri.to_string());
+                state.setup.await_result(async move {
+                    if !result.await && state.generation.get_untracked() == generation {
+                        state.notice.set("Couldn’t open this web link".into());
+                    }
+                });
+            }
+        })
+        .on_focus_changed(move |focused: &bool| {
+            if state.generation.get_untracked() == generation {
+                state.terminal_focused.set(*focused);
+                if *focused && !state.find.open.get_untracked() {
+                    state.find.focus_pending.set(false);
+                }
+            }
+        })
         .clipboard_write(
             cfg!(target_os = "macos")
                 && (settings().frontend.is_tui()
@@ -937,7 +1274,10 @@ fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
             }
         })
         .on_clipboard_write(move |text: &SharedString| {
-            if state.generation.get_untracked() == generation && state.attached.get_untracked() {
+            if state.generation.get_untracked() == generation
+                && state.attached.get_untracked()
+                && !state.observing.get_untracked()
+            {
                 drop(set_clipboard(text.to_string()));
             }
         })
@@ -968,8 +1308,71 @@ fn pane_size(state: WindowState, horizontal: bool) -> Points {
         None => (state.measured_viewport(), 0.1),
     };
     if horizontal {
-        px(state.cell_width * (f32::from(grid.cols) + state.scrollbar_cols + extra))
+        px(state.cell.get().width * (f32::from(grid.cols) + state.scrollbar_cols + extra))
     } else {
-        px(LINE_HEIGHT * (f32::from(grid.rows) + extra))
+        px(state.cell.get().height * (f32::from(grid.rows) + extra))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn switcher_uses_pins_and_manual_names_in_sidebar_order() {
+        let mut listing = Listing::default();
+        for (id, name, pinned, state) in [
+            ("t1", None, false, "live"),
+            ("t2", Some("Build"), true, "live"),
+            ("t3", None, true, "finished"),
+        ] {
+            let terminal: Terminal = serde_json::from_value(serde_json::json!({
+                "address": id, "name": name, "title": if name.is_some() { "Override" } else { "Build" }, "state": state,
+                "pid": 123, "labels": {"herdr.pinned": if pinned {"1"} else {""}}
+            })).unwrap();
+            listing.terminals.insert(id.into(), terminal);
+        }
+        let rows: Vec<_> = terminal_choices(&listing)
+            .map(|(t, label)| (t.address.as_str(), label))
+            .collect();
+        assert_eq!(
+            rows,
+            [("t2", "Build".to_owned()), ("t1", "Build 2".to_owned())]
+        );
+    }
+
+    #[test]
+    fn display_follows_theme_and_reports_physical_pixels() {
+        assert_eq!(
+            native_display(
+                false,
+                CellMetrics {
+                    width: 7.83,
+                    height: 18.,
+                    font_size: 13.
+                },
+                2.
+            ),
+            Display {
+                fg: 0x1b2331,
+                bg: 0xf8f9fb,
+                cell: Some([16, 36])
+            }
+        );
+        assert_eq!(
+            native_display(
+                true,
+                CellMetrics {
+                    width: 7.83,
+                    height: 18.,
+                    font_size: 13.
+                },
+                3.
+            ),
+            Display {
+                fg: 0xebf0f8,
+                bg: 0x161922,
+                cell: Some([23, 54])
+            }
+        );
     }
 }

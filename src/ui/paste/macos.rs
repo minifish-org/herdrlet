@@ -15,13 +15,46 @@ pub(super) fn image(explicit: bool) -> Result<Option<Image>, String> {
     autoreleasepool(|_| read(&NSPasteboard::generalPasteboard(), explicit))
 }
 
-fn image_path(board: &NSPasteboard) -> Result<Option<PathBuf>, String> {
-    // Finder often supplies file:///.file/id=… rather than a filename.
-    let path = board
-        .stringForType(&NSString::from_str("public.file-url"))
-        .and_then(|url| NSURL::URLWithString(&url)?.filePathURL()?.absoluteString())
+pub(super) fn files() -> Result<Option<Vec<PathBuf>>, String> {
+    autoreleasepool(|_| paths(&NSPasteboard::generalPasteboard()))
+}
+
+fn paths(board: &NSPasteboard) -> Result<Option<Vec<PathBuf>>, String> {
+    let kind = NSString::from_str("public.file-url");
+    if !board.types().is_some_and(|ts| ts.containsObject(&kind)) {
+        return Ok(None);
+    }
+    let items = board
+        .pasteboardItems()
+        .ok_or("Could not read Finder items")?;
+    let mut paths = Vec::new();
+    for i in 0..items.count() {
+        let url = items
+            .objectAtIndex(i)
+            .stringForType(&kind)
+            .ok_or("Missing Finder file URL")?;
+        paths.push(resolve(&url)?);
+    }
+    Ok(Some(paths))
+}
+
+pub(super) fn resolve(url: &NSString) -> Result<PathBuf, String> {
+    let file = NSURL::URLWithString(url)
+        .filter(|url| url.isFileURL())
+        .and_then(|url| url.filePathURL()?.absoluteString())
         .and_then(|url| nsh_core::access::file_url_path(&url.to_string()))
         .ok_or("Could not resolve the copied file. Copy it again.")?;
+    Ok(file)
+}
+
+fn image_path(board: &NSPasteboard) -> Result<Option<PathBuf>, String> {
+    // Finder often supplies file:///.file/id=… rather than a filename.
+    let Some(files) = paths(board)? else {
+        return Ok(None);
+    };
+    let [path] = files.as_slice() else {
+        return Ok(None);
+    };
     let ext = path.extension().unwrap_or_default().to_ascii_lowercase();
     if !matches!(
         ext.to_str(),
@@ -29,13 +62,7 @@ fn image_path(board: &NSPasteboard) -> Result<Option<PathBuf>, String> {
     ) {
         return Ok(None);
     }
-    if board
-        .pasteboardItems()
-        .is_none_or(|items| items.count() != 1)
-    {
-        return Err("Paste one image at a time".into());
-    }
-    Ok(Some(path))
+    Ok(Some(path.clone()))
 }
 
 #[cfg(feature = "tui")]
@@ -101,30 +128,35 @@ fn read(board: &NSPasteboard, explicit: bool) -> Result<Option<Image>, String> {
     Ok(None)
 }
 
+pub(super) fn read_file(path: PathBuf) -> Result<Vec<u8>, String> {
+    // Check the opened object itself and never wait on a named pipe.
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Only regular files can be uploaded".into());
+    }
+    if meta.len() > MAX_PUT_BYTES as u64 {
+        return Err("File exceeds 8 MiB".into());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_PUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_PUT_BYTES {
+        return Err("File exceeds 8 MiB".into());
+    }
+    Ok(bytes)
+}
+
 impl Image {
     // File reads and TIFF conversion run off the UI thread.
     pub(super) fn bytes(self) -> Result<Vec<u8>, String> {
         let bytes = match self {
-            Self::File(path) => {
-                // Check the opened object itself and never wait on a named pipe.
-                let file = File::options()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-                    .open(path)
-                    .map_err(|e| e.to_string())?;
-                let meta = file.metadata().map_err(|e| e.to_string())?;
-                if !meta.is_file() {
-                    return Err("Copy a regular image file".into());
-                }
-                if meta.len() > MAX_PUT_BYTES as u64 {
-                    return Err("Image exceeds 8 MiB".into());
-                }
-                let mut bytes = Vec::with_capacity(meta.len() as usize);
-                file.take(MAX_PUT_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|e| e.to_string())?;
-                bytes
-            }
+            Self::File(path) => read_file(path)?,
             Self::Data(bytes) => bytes,
         };
         if nsh_core::platform::clipboard::image_mime(&bytes) != Some("image/tiff") {
@@ -195,5 +227,60 @@ fn finder_paths_and_file_references_beat_the_icon_and_name_but_text_stays_text()
         for item in results {
             assert!(matches!(item.unwrap(), Some(Image::File(p)) if p == path));
         }
+    });
+}
+
+#[test]
+fn remote_upload_rejects_symlinks_directories_and_oversized_files() {
+    use std::{fs, os::unix::fs::symlink};
+
+    let root = std::env::temp_dir().join(format!("herdrlet-drop-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let file = root.join("doc.txt");
+    fs::write(&file, b"example").unwrap();
+    let alias = root.join("alias.txt");
+    symlink(&file, &alias).unwrap();
+    assert_eq!(read_file(file.clone()).unwrap(), b"example");
+    assert!(read_file(alias).is_err());
+    assert!(read_file(root.clone()).is_err());
+    File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(MAX_PUT_BYTES as u64 + 1)
+        .unwrap();
+    assert_eq!(read_file(file).unwrap_err(), "File exceeds 8 MiB");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn finder_multiple_items_retain_their_order_and_distinct_filenames() {
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::NSPasteboardItem;
+    use objc2_foundation::NSArray;
+    autoreleasepool(|_| {
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        board.clearContents();
+        let file = NSString::from_str("public.file-url");
+        let first = NSPasteboardItem::new();
+        let second = NSPasteboardItem::new();
+        assert!(first.setString_forType(&NSString::from_str("file:///tmp/A%201.txt"), &file));
+        assert!(
+            second.setString_forType(&NSString::from_str("file:///tmp/%E5%9B%BE%27s.txt"), &file)
+        );
+        let items = NSArray::from_slice(&[
+            ProtocolObject::from_ref(&*first),
+            ProtocolObject::from_ref(&*second),
+        ]);
+        assert!(board.writeObjects(&items));
+        assert_eq!(
+            paths(&board).unwrap().unwrap(),
+            [
+                PathBuf::from("/tmp/A 1.txt"),
+                PathBuf::from("/tmp/图's.txt")
+            ]
+        );
+        assert!(image_path(&board).unwrap().is_none());
+        board.clearContents();
     });
 }

@@ -4,12 +4,18 @@ use nsh_core::{
     prelude::*,
 };
 
-use crate::hosts::Host;
+use crate::{
+    core::{AttachMode, Identity, Label},
+    hosts::Host,
+};
 
 use super::{
     LINE_HEIGHT, MIN_SIDEBAR_WIDTH, SIDEBAR_BORDER_WIDTH, SIDEBAR_BUTTON_WIDTH,
-    SIDEBAR_RIGHT_INSET, TerminalTarget, WindowState, activity::Activity, colors,
-    connection::Machine, settings, terminal_choices, title_bar_height,
+    SIDEBAR_RIGHT_INSET, TerminalTarget, WindowState,
+    activity::{self, Activity},
+    colors,
+    connection::Machine,
+    settings, terminal_choices, title_bar_height,
 };
 
 pub(super) fn terminal_sidebar(
@@ -134,12 +140,17 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                     return Vec::new();
                 }
                 terminal_choices(list)
-                    .map(|(terminal, name)| SidebarTerminal {
-                        address: terminal.address.clone(),
-                        name,
-                        activity: Activity::from_report(
-                            terminal.status.as_ref().map(|status| status.state.as_str()),
-                        ),
+                    .map(|(terminal, name)| {
+                        let activity = Activity::for_terminal(terminal);
+                        SidebarTerminal {
+                            address: terminal.address.clone(),
+                            identity: terminal.identity(&list.core_id),
+                            name,
+                            activity,
+                            status: activity.description(terminal),
+                            status_ms: terminal.status_ms,
+                            pinned: terminal.pinned(),
+                        }
                     })
                     .collect::<Vec<_>>()
             })
@@ -268,12 +279,24 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                             state.collapsed_hosts.update(|collapsed| {
                                 collapsed.remove(&host);
                             });
-                            state.launch(host);
+                            state.launch(host, false);
                         },
                     )
                     .disabled(move || state.launching.get() || !connected.get()),
                 ),
         )
+        .child(when(
+            move || {
+                is_ssh
+                    && machine.with(|m| m.listing.with(|l| l.connected && l.logout_stops_programs))
+            },
+            || {
+                text("Programs stop after the last login session closes.")
+                    .px(px(7.))
+                    .text_size(px(11.))
+                    .text_color(Activity::Blocked.color())
+            },
+        ))
         .child(when(expanded, move || {
             view()
                 .flex_col()
@@ -284,11 +307,12 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                 .when(desktop, |sessions| sessions.ml(px(12.0)))
                 .child(each(
                     rows,
-                    |row| row.address.clone(),
+                    |row| (row.address.clone(), row.identity.clone()),
                     move |row, _| {
                         let target = TerminalTarget {
                             host: machine.with_untracked(|machine| machine.host.clone()),
                             address: row.with_untracked(|row| row.address.clone()),
+                            identity: row.with_untracked(|r| r.identity.clone()),
                         };
                         terminal_row(state, target, row)
                     },
@@ -362,7 +386,11 @@ fn confirm_forget(state: WindowState, host: Host) {
 struct SidebarTerminal {
     address: String,
     name: String,
+    identity: Identity,
     activity: Activity,
+    status: String,
+    status_ms: Option<u64>,
+    pinned: bool,
 }
 
 fn terminal_row(
@@ -371,6 +399,20 @@ fn terminal_row(
     row: ReadSignal<SidebarTerminal>,
 ) -> View {
     let activity = computed(move || row.with(|row| row.activity));
+    let status = computed(move || {
+        row.with(|r| {
+            if r.status.is_empty() {
+                return String::new();
+            }
+            format!(
+                "{}{}",
+                r.status,
+                activity::elapsed(state.now_ms.get(), r.status_ms)
+            )
+        })
+    });
+    let menu_target = target.clone();
+    let touch_target = target.clone();
     let selected = {
         let target = target.clone();
         computed(move || {
@@ -382,13 +424,38 @@ fn terminal_row(
     view()
         .role(AccessibilityRole::Button)
         .label(move || row.with(|row| row.name.clone()))
-        .optional_hint(move || activity.get().label().map(SharedString::from))
+        .optional_hint(move || {
+            let mut hint = status.get();
+            if row.with(|r| r.pinned) {
+                hint = format!("Pinned {hint}");
+            }
+            (!hint.is_empty()).then(|| SharedString::from(hint))
+        })
         .accessibility_state(move || AccessibilityState {
             selected: selected.get(),
             ..Default::default()
         })
         .focusable(true)
-        .on_press(move || state.attach(target.clone()))
+        .on_press(move || {
+            if !state.menu_open.get_untracked() {
+                state.attach(target.clone());
+            }
+        })
+        .when(!settings().frontend.is_mobile(), |v| {
+            v.on_context_menu(move |e: &ContextMenuEvent| {
+                terminal_menu(
+                    state,
+                    menu_target.clone(),
+                    row.get_untracked(),
+                    Some(e.page_position),
+                );
+            })
+        })
+        .when(settings().frontend.is_mobile(), |v| {
+            v.on_long_press(move || {
+                terminal_menu(state, touch_target.clone(), row.get_untracked(), None);
+            })
+        })
         .bg(move || {
             if selected.get() {
                 colors::SELECTED
@@ -408,7 +475,31 @@ fn terminal_row(
         }))
         .min_w(px(0.0))
         .px(px(8.0))
-        .when(!settings().frontend.is_tui(), |row| row.pl(px(30.0)))
+        .when(!settings().frontend.is_tui(), |v| {
+            v.child(
+                text(move || {
+                    row.with(|r| {
+                        if r.pinned {
+                            "★"
+                        } else if r.activity == Activity::Done {
+                            "●"
+                        } else {
+                            ""
+                        }
+                    })
+                })
+                .w(px(16.))
+                .text_size(px(11.))
+                .text_color(move || {
+                    if row.with(|r| r.pinned) {
+                        Activity::Blocked.color()
+                    } else {
+                        Activity::Done.color()
+                    }
+                })
+                .accessibility_elements_hidden(true),
+            )
+        })
         .gap(px(6.0))
         .child(
             text(move || row.with(|row| row.name.clone()))
@@ -425,14 +516,76 @@ fn terminal_row(
                 }),
         )
         .child(
-            text(move || activity.get().label().unwrap_or(""))
+            text(move || status.get())
                 .flex_shrink_0()
                 .text_size(px(10.0))
                 .text_color(move || activity.get().color()),
         )
 }
 
-fn sidebar_button(
+fn terminal_menu(
+    state: WindowState,
+    target: TerminalTarget,
+    row: SidebarTerminal,
+    at: Option<Point<Points>>,
+) {
+    if state.menu_open.get_untracked() || state.setup.editing_ssh.get_untracked() {
+        return;
+    }
+    state.menu_open.set(true);
+    let generation = state.generation.get_untracked();
+    let observing =
+        state.observing.get_untracked() && state.selected.get_untracked().as_ref() == Some(&target);
+    let mode = if observing {
+        "Take Control"
+    } else {
+        "View Only"
+    };
+    let pin = if row.pinned { "Unpin" } else { "Pin" };
+    state.setup.await_result(async move {
+        let action = if let Some(at) = at {
+            let choice = std::rc::Rc::new(std::cell::Cell::new(None));
+            let item = |label, value| {
+                let choice = choice.clone();
+                MenuItem::new(label).on_select(move || choice.set(Some(value)))
+            };
+            popup_menu_at(vec![item(mode, "mode"), item(pin, "pin")], at).await;
+            choice.get()
+        } else {
+            let answer = alert_dialog()
+                .action_sheet()
+                .title(row.name)
+                .action("mode", mode)
+                .action("pin", pin)
+                .cancel("cancel", "Cancel")
+                .show()
+                .await;
+            match answer.ok().and_then(|a| a.action).as_deref() {
+                Some("mode") => Some("mode"),
+                Some("pin") => Some("pin"),
+                _ => None,
+            }
+        };
+        state.menu_open.set(false);
+        if generation != state.generation.get_untracked() || !state.available(&target) {
+            return;
+        }
+        match action {
+            Some("mode") => state.choose(
+                target,
+                if observing {
+                    AttachMode::Control
+                } else {
+                    AttachMode::Observe
+                },
+            ),
+            Some("pin") => state.set_label(&target, Label::Pinned(!row.pinned)),
+            _ => state.focus_terminal(),
+        }
+    });
+}
+
+pub(super) fn sidebar_button(
     face: impl IntoElement,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,

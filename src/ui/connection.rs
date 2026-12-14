@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use nsh_core::{element::input, prelude::*};
 
 use crate::{
-    core::{Catalog, Listing},
-    hosts::{Host, Hosts},
+    core::{Catalog, Label, Listing},
+    hosts::{DesktopPreferences, Host, Hosts},
     wire::{Endpoint, local_core_executable, start_local_core},
 };
 
-use super::{WindowState, colors, settings, title_bar_height};
+use super::{TerminalTarget, WindowState, colors, recovery::Retry, settings, title_bar_height};
 
 #[cfg(all(feature = "mobile", target_vendor = "apple"))]
 use crate::wire::mobile::{confirm_host_key, probe_host, public_key, ssh_target_valid};
@@ -19,6 +19,7 @@ pub(super) struct Machine {
     pub endpoint: Option<Endpoint>,
     pub listing: Signal<Listing>,
     catalog: Stored<Option<Catalog>>,
+    retry: Stored<Retry>,
 }
 
 impl Machine {
@@ -39,7 +40,22 @@ impl Machine {
             endpoint,
             listing: signal_with(listing, SignalEquals::Never),
             catalog: stored(catalog),
+            retry: stored(Retry::default()),
         }
+    }
+
+    pub(super) fn edit_label(
+        &self,
+        target: &TerminalTarget,
+        label: Label,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<(), String>>, String> {
+        self.catalog.with(|catalog| {
+            catalog.as_ref().ok_or("Disconnected")?.label(
+                target.address.clone(),
+                target.identity.clone(),
+                label,
+            )
+        })
     }
 
     pub(super) fn label(&self) -> String {
@@ -139,6 +155,37 @@ impl ConnectionSetup {
         }
     }
 
+    pub(super) fn desktop(self) -> (DesktopPreferences, Option<TerminalTarget>) {
+        if !super::terminal_tools::enabled() {
+            return Default::default();
+        }
+        self.saved.with(|saved| {
+            let target = saved.terminal.as_ref().filter(|target| {
+                settings().endpoint.is_none()
+                    && target.identity.known()
+                    && saved.last.as_ref() == Some(&target.host)
+            });
+            (saved.desktop.unwrap_or_default(), target.cloned())
+        })
+    }
+
+    pub(super) fn save_desktop(self, value: DesktopPreferences) {
+        if let Err(e) = self.saved.with(|saved| saved.save_desktop(value)) {
+            self.save_error
+                .replace(Some(format!("Couldn’t save window settings ({e})")));
+        }
+    }
+
+    pub(super) fn save_terminal(self, target: &TerminalTarget) {
+        if super::terminal_tools::enabled()
+            && settings().endpoint.is_none()
+            && let Err(e) = self.saved.with(|saved| saved.save_terminal(target))
+        {
+            self.save_error
+                .replace(Some(format!("Couldn’t save terminal selection ({e})")));
+        }
+    }
+
     pub(super) fn machine(self, host: &Host) -> Option<Machine> {
         self.machines.with_untracked(|machines| {
             machines
@@ -150,6 +197,10 @@ impl ConnectionSetup {
 
     pub(super) fn update(self, state: WindowState) {
         for machine in self.machines.get_untracked() {
+            if machine.retry.with(Retry::ready) {
+                self.retry(&machine.host);
+                continue;
+            }
             let Some(listing) = machine
                 .catalog
                 .with(|catalog| catalog.as_mut().and_then(Catalog::updated))
@@ -159,8 +210,19 @@ impl ConnectionSetup {
             let was_connected = machine.listing.with_untracked(|list| list.connected);
             let connected = listing.connected;
             let failed = listing.notice.is_some();
+            if connected
+                && let Some(target) = state.selected.get_untracked()
+                && target.host == machine.host
+                // A new launch's reply can precede its catalog event.
+                && (target.identity.core_id != listing.core_id
+                    || (listing.terminals.contains_key(&target.address)
+                        && listing.live(&target.address, &target.identity).is_none()))
+            {
+                state.detach("The terminal changed. Select it again.");
+            }
             machine.listing.set(listing);
             if connected && !was_connected {
+                machine.retry.replace(Retry::default());
                 let chosen = self.pending_pick.with(|pending| {
                     if pending.as_ref() == Some(&machine.host) {
                         pending.take();
@@ -174,11 +236,26 @@ impl ConnectionSetup {
                 }
                 self.save_connection(&machine, chosen);
             } else if !connected {
-                if was_connected {
-                    state.detach_host(&machine.host);
-                    if failed && settings().frontend.is_mobile() {
-                        self.retry(&machine.host);
+                if failed
+                    && (was_connected
+                        || machine.retry.get().active()
+                        || state.has_selection_on(&machine.host) && state.recovery.get().active())
+                {
+                    let reason = machine
+                        .listing
+                        .with_untracked(|l| l.notice.clone().unwrap_or_default());
+                    let retry = machine.retry.with(|r| r.schedule(&reason));
+                    if state.has_selection_on(&machine.host) {
+                        if !retry {
+                            state.detach(&reason);
+                        } else if was_connected {
+                            state.recover(&reason);
+                        }
                     }
+                    if retry {
+                        continue;
+                    }
+                    machine.retry.replace(Retry::default());
                 }
                 if failed
                     && machine.host == Host::Local
@@ -242,6 +319,9 @@ impl ConnectionSetup {
                 .with(|generation| *generation = generation.wrapping_add(1));
             self.local_start.set(None);
         }
+        if machine.retry.get().at_pending() {
+            machine.retry.replace(Retry::default());
+        }
         Self::open_catalog(machine, endpoint);
     }
 
@@ -255,6 +335,7 @@ impl ConnectionSetup {
     #[cfg(feature = "mobile")]
     pub(super) fn suspend_remote(self) {
         for machine in self.machines.get_untracked() {
+            machine.retry.replace(Retry::default());
             machine.catalog.replace(None);
             machine.listing.set(Listing::default());
         }

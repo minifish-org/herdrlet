@@ -57,6 +57,8 @@ pub const DATA: u8 = 0;
 pub const CREDIT: u8 = 1;
 pub const CLOSE: u8 = 2;
 pub const RESIZE: u8 = 3;
+pub const FOCUS: u8 = 4;
+pub const FACTS: u8 = 5;
 pub const AUTOMATIC_INPUT: u8 = 6;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -318,7 +320,7 @@ impl Connection {
             "params": {
                 "generation": 1,
                 "framed": true,
-                "features": ["automatic_input"],
+                "features": ["automatic_input", "resize_notifications"],
             },
         });
         self.writer
@@ -349,10 +351,16 @@ impl Connection {
         if result["generation"] != 1 || result["framed"] != true {
             return Err("server does not support framed protocol generation 1".into());
         }
-        Ok(Features {
-            automatic_input: result["features"]
+        let supports = |name: &str| {
+            result["features"]
                 .as_array()
-                .is_some_and(|features| features.iter().any(|value| value == "automatic_input")),
+                .is_some_and(|features| features.iter().any(|value| value == name))
+        };
+        Ok(Features {
+            core_id: result["core"]["id"].as_str().unwrap_or_default().into(),
+            logout_stops_programs: result["keeps_running_after_logout"].as_bool() == Some(false),
+            automatic_input: supports("automatic_input"),
+            resize_notifications: supports("resize_notifications"),
         })
     }
 
@@ -415,6 +423,9 @@ impl Drop for SshDiagnostics {
 }
 
 pub struct Features {
+    pub core_id: String,
+    pub logout_stops_programs: bool,
+    pub resize_notifications: bool,
     pub automatic_input: bool,
 }
 
@@ -470,6 +481,37 @@ pub async fn write_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_explicit_false_warns_about_logout() {
+        for linger in [
+            Some(json!(false)),
+            Some(json!(true)),
+            Some(Value::Null),
+            None,
+        ] {
+            let mut result = json!({
+                "generation":1, "framed":true, "core":{"id":"fixture"},
+                "features":["automatic_input", "resize_notifications"]
+            });
+            if let Some(value) = &linger {
+                result["keeps_running_after_logout"] = value.clone();
+            }
+            let reply = json!({"jsonrpc":"2.0","id":0,"result":result});
+            let (mut host, peer) = tokio::io::duplex(4096);
+            let (reader, writer) = tokio::io::split(peer);
+            host.write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+            let hello = Connection::new(reader, writer, None)
+                .negotiate()
+                .await
+                .unwrap();
+            assert_eq!(hello.core_id, "fixture");
+            assert!(hello.automatic_input && hello.resize_notifications);
+            assert_eq!(hello.logout_stops_programs, linger == Some(json!(false)));
+        }
+    }
 
     #[tokio::test]
     async fn frame_can_span_reads_smaller_than_its_header() {

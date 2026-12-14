@@ -5,6 +5,10 @@ use std::{
     cell::RefCell,
     io::{self, IsTerminal},
     rc::Rc,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -29,6 +33,26 @@ use ratatui_core::terminal::Terminal;
 use ratatui_crossterm::CrosstermBackend;
 use terminal_colorsaurus::{QueryOptions, ThemeMode, color_palette};
 
+static COLORS: OnceLock<(u32, u32)> = OnceLock::new();
+static FOCUSED: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn focused() -> bool {
+    FOCUSED.load(Ordering::Relaxed)
+}
+
+pub(crate) fn display(dark: bool) -> crate::core::Display {
+    let (fg, bg) = COLORS
+        .get()
+        .copied()
+        .unwrap_or_else(|| nsh_ghostty::default_colors(dark));
+    let cell = crossterm::terminal::window_size().ok().and_then(|s| {
+        let w = u32::from(s.width).checked_div(u32::from(s.columns))?;
+        let h = u32::from(s.height).checked_div(u32::from(s.rows))?;
+        (w > 0 && h > 0).then_some([w, h])
+    });
+    crate::core::Display { fg, bg, cell }
+}
+
 pub(crate) fn run() -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other(format!(
@@ -51,6 +75,11 @@ pub(crate) fn run() -> io::Result<()> {
     let mut query = QueryOptions::default();
     query.timeout = Duration::from_millis(100);
     if let Ok(palette) = color_palette(query) {
+        let rgb = |(r, g, b)| u32::from_be_bytes([0, r, g, b]);
+        let _ = COLORS.set((
+            rgb(palette.foreground.scale_to_8bit()),
+            rgb(palette.background.scale_to_8bit()),
+        ));
         options.capabilities.background = match palette.theme_mode() {
             ThemeMode::Light => ColorScheme::Light,
             ThemeMode::Dark => ColorScheme::Dark,
@@ -116,17 +145,26 @@ fn poll(timeout: Duration) -> io::Result<RunEvent> {
     if !event::poll(timeout)? {
         return Ok(RunEvent::Idle);
     }
-    let input = match event::read()? {
-        Event::Resize(..) => return Ok(RunEvent::Redraw),
-        Event::FocusGained => Input::Focus(true),
-        Event::FocusLost => Input::Focus(false),
+    Ok(route(event::read()?))
+}
+
+pub(crate) fn route(event: Event) -> RunEvent {
+    let input = match event {
+        Event::Resize(..) => return RunEvent::Redraw,
+        event @ (Event::FocusGained | Event::FocusLost) => {
+            // This is the outer terminal's focus. NSH's Input::Focus(false)
+            // clears the inner field and does not restore it on focus gain.
+            FOCUSED.store(event == Event::FocusGained, Ordering::Relaxed);
+            return RunEvent::Redraw;
+        }
+        _ if !focused() => return RunEvent::Idle,
         Event::Paste(text) => Input::Paste(text),
         Event::Key(key) => {
             if key.code == KeyCode::F(10) && key.modifiers.is_empty() {
-                return Ok(RunEvent::Exit);
+                return RunEvent::Exit;
             }
             let Some(name) = key_name(key.code) else {
-                return Ok(RunEvent::Idle);
+                return RunEvent::Idle;
             };
             let mut modifiers = modifiers(key.modifiers);
             if key.code == KeyCode::BackTab {
@@ -161,7 +199,7 @@ fn poll(timeout: Duration) -> io::Result<RunEvent> {
             Input::Mouse(input)
         }
     };
-    Ok(RunEvent::Input(input))
+    RunEvent::Input(input)
 }
 
 fn modifiers(keys: KeyModifiers) -> Modifiers {

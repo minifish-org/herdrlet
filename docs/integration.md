@@ -30,10 +30,10 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 | Upstream | Pin | License |
 | --- | --- | --- |
 | NSH Rust APIs, AppKit, UIKit, GTK, and ratatui backends | [0.7.0 with TUI fixes, `210eff1`](https://github.com/minifish-org/nsh/tree/210eff15889b18eeea28995211dfa31dd2729840) | Apache-2.0 |
-| nsh-ghostty | [Herdrlet binding, `9ce0862`](https://github.com/minifish-org/nsh-ghostty/tree/9ce0862ff6a65d23975e021961d11985bff090e7) | Apache-2.0 |
+| nsh-ghostty | [Herdrlet binding, `43afd62`](https://github.com/minifish-org/nsh-ghostty/tree/43afd626f96de9f6bbfafe535898d2a0908afdac) | Apache-2.0 |
 | libghostty-vt | [1.0.1, `108cacb`](https://github.com/ghostty-org/ghostty/tree/108cacb17ed8990840cd14abfce43d8ed8503ca1) via the `ghostty-vt` and `ghostty-vt-sys` 0.9.0 Rust bindings | MIT upstream, Apache-2.0 bindings |
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
-| Mac clipboard | objc2 0.6.5, objc2-foundation and objc2-app-kit 0.3.2, libc 0.2.191 | MIT for objc2 and Foundation, Zlib or Apache-2.0 or MIT for AppKit, MIT or Apache-2.0 for libc |
+| Mac clipboard and Option flags | objc2 0.6.5, objc2-foundation and objc2-app-kit 0.3.2, block2 0.6.2, libc 0.2.191 | MIT for objc2, Foundation and block2, Zlib or Apache-2.0 or MIT for AppKit, MIT or Apache-2.0 for libc |
 | Mobile SSH and Keychain | [russh 0.66.1](https://github.com/Eugeny/russh/tree/v0.66.1) with ring, [security-framework 3.7.0](https://docs.rs/security-framework/3.7.0/security_framework/) | Apache-2.0 (russh), MIT or Apache-2.0 (security-framework) |
 | Terminal appearance detection | [terminal-colorsaurus 1.0.3](https://docs.rs/terminal-colorsaurus/1.0.3/terminal_colorsaurus/) | MIT or Apache-2.0 |
 | App update verification and installation | [nsh-updater 0.7.2](https://docs.rs/nsh-updater/0.7.2/nsh_updater/) | Apache-2.0 |
@@ -57,9 +57,41 @@ cargo build --locked --no-default-features --features tui
 
 The GitHub Actions workflow defines these checks for Apple Silicon macOS and Linux ARM64. It also builds the default desktop and the standalone TUI.
 
+### Display, shared sessions and input (2026-12-14)
+
+[Herdr App 0.1.21](https://github.com/herdrdev/herdr-app/tree/v0.1.21) provided the interaction reference. Herdrlet uses the [Core protocol](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/README.md) and [shared label conventions](https://github.com/herdrdev/herdr-app/blob/v0.1.21/docs/labels.md) directly.
+
+- **Display.** A launch and controlling attach include the actual foreground, background, cursor and physical cell dimensions when available. Changed values use FACTS. FOCUS follows the foreground terminal, including its Find field. The binding suppresses the equivalent in-band reports. On a Retina Mac, a disposable 85×32 terminal reported 16×36 pixels per cell and 1360×1152 pixels for the grid via CSI 16 t and CSI 14 t.
+- **Colors.** Light ANSI 7 and 15 are `#5f6068` and `#111214`. A running Codex 0.177.4 redrew the draft background as `#eeeff0` on `#f8f9fb`. Programs can leave old RGB cells behind after a theme change. Native text with one default and one explicit color uses NSH contrast protection below 4.5:1 before faint styling. Explicit color pairs, block graphics and the recorded stream stay intact. The TUI samples the outer colors at startup.
+- **Ownership.** View Only requires negotiated resize notifications. The observer waits for the initial grid, applies later grids before replacement paints and returns only flow-control credit. Label edits travel on the catalog connection. Core 0.1.23 does not advertise `size_control`. Automatic resume uses `resumed` and switches to observation when another viewer retains a different grid. Identical grid sizes cannot establish exclusive ownership.
+- **Recovery.** Recheck the Core ID, address, creation time and PID. Retry transient failures at 0.25, 0.5, 1, 2, 4, 8 and 15 seconds. A disconnect discards pending input and uploads. A fresh Mac launch restores a verified selection passively. Viewing an actual paint in the foreground advances `herdr.seen` at most once per visible turn. Pinning changes only `herdr.pinned`. The SSH logout warning requires an explicit false value in the hello response.
+- **Input.** AppKit supplies left and right Option flags through an app-local event monitor. Ghostty encodes the keys. Live OSC 8 targets and visible HTTP(S) links support Command-click. Core 0.1.23 omits hidden OSC 8 targets from the initial replay. Finder file URLs and plain clipboard text follow separate paths. The new-shell shortcut passes the reported directory as a separate argument to a host-side check before issuing a single run request.
+
+Run the opt-in test with `hc` on PATH. It creates a private socket, HOME and state directory, checks observation, stale identities, resume, directory fallback and shared labels, and stops only its own Core.
+
+```sh
+cargo test --locked --all-features core::live -- --ignored --nocapture
+sh ios/package.sh simulator
+```
+
+To repeat the visual check, start Codex in the disposable demo shell, leave a mixed Chinese and English draft unsubmitted, and change the system appearance. Open Find and close it with Escape. In a second window, choose View Only and compare `hc get herdrlet-fixture` before and after resizing that window. The original grid should persist until Take Control. For a mobile test, connect only to a dedicated SSH fixture.
+
+On an iPhone 17 simulator (iOS 27.2), the first SSH setup against a loopback OpenSSH server verified its host fingerprint and reused the saved key after relaunch. A long press opened a pinned 200×120 terminal in View Only and advanced its read marker. Take Control changed it to 48×36. Backgrounding the app let the Mac resume its 85×32 Codex grid. Returning to the same iOS process retained that grid in View Only with the same Codex PID and draft. The two-file SSH drop check used NSH's headless driver, real OpenSSH and Core. Cancel and switching during a delayed upload produced no pasted paths. Physical iOS devices and a separate remote host were **NOT RUN**.
+
+On macOS the default, all-feature and standalone TUI test runs passed 22, 25 and 24 tests respectively. Both opt-in tests passed separately. In a dedicated tmux 3.8a session, resizing the Core grid from 79×34 to 69×29 and switching focus twice left the terminal ready for immediate input. Core received FOCUS values 1, 0, 1, 0, 1. Background keystrokes stayed out of the PTY. Closing both native clients left the Codex process and its unsubmitted draft intact.
+
+To repeat the mobile SSH test, use an isolated SSH server and a disposable Core. Create the shell with `hc run --bg --name mobile-fixture --no-parent -- /bin/sh -i` on that Core. The test account's command wrapper must write `HERDRLET_MOBILE_SSH_STDERR` to stderr and then run `exec hc connect` against the same Core. Export `HERDRLET_TEST_SSH_ADDRESS` (user@host:port), `HERDRLET_TEST_SSH_FINGERPRINT` (the server's SHA256 fingerprint) and `HERDRLET_TEST_SSH_KEY` (path to the disposable OpenSSH private key).
+
+```sh
+cargo test --locked --all-features wire::mobile::tests::connects_to_real_herdr_core -- --ignored --nocapture
+cargo test --locked --no-default-features --features tui
+```
+
+A local scheduling comparison on Apple M4 used the NSH headless debug build and 8,332,800 bytes of mixed ANSI output per run. All 390 input events reached the test process across six runs. The existing eight-event limit yielded 11.77–12.42 ms p95 from injected text to PTY receipt. Adding a 6 ms cap yielded 12.04–12.63 ms. The scheduling limit stayed unchanged. These measurements exclude native keyboard and display latency.
+
 ### Agent input and image paste
 
-[Herdr Desktop](https://github.com/herdrdev/herdr-app/blob/3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885/src/terminal.rs#L988-L1024) distinguishes copied files, text and screenshots. Herdrlet connects directly to each Core, so a remote terminal may also be named `t1`. Both local and SSH pastes use [`terminal.put`](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/crates/herdr-core/src/put.rs#L8-L83) on the selected host. Core keeps up to 8 MiB per image with the terminal record. Ghostty pastes the returned path and a space only while the original attachment is current. Displaying Kitty graphics is independent of this operation.
+[Herdr Desktop](https://github.com/herdrdev/herdr-app/blob/3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885/src/terminal.rs#L988-L1024) distinguishes copied files, text and screenshots. Herdrlet connects directly to each Core, so a remote terminal may also be named `t1`. Screenshot pastes on both local and SSH terminals use [`terminal.put`](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/crates/herdr-core/src/put.rs#L8-L83) on the selected host. Core keeps up to 8 MiB per image with the terminal record. Ghostty pastes the returned path and a space only while the original attachment is current. Displaying Kitty graphics is independent of this operation.
 
 In the disposable demo environment above, run each CLI in its own terminal.
 
@@ -104,7 +136,7 @@ After 500 replacements the table contains two entries, the root and a detached v
 
 The standalone binding tests use published NSH packages. Herdrlet exercises the pinned TUI backend in the application. Older Herdrlet commits can reference revisions from the retired fork that are absent from the new repository. Use the exact pin in the current `Cargo.toml` and `Cargo.lock` to reproduce these checks.
 
-Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `9ce0862`.
+Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `43afd62`.
 
 ```sh
 cargo fmt --all -- --check
@@ -113,7 +145,7 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-The pinned binding passed 15 unit tests and three public component tests on Apple Silicon, including a mid-redraw history clear and mouse tracking in the cell widget. These exercise fragmented and coalesced synchronized updates, deadline renewal, cursor-only updates, rolling history, graphics placement, composition, input and automatic replies. Herdrlet's `scrollbar_leaves_the_last_column_and_next_row_intact` test checks rendered cells with the NSH TUI backend.
+The pinned binding passed 19 unit tests and seven public component tests on Apple Silicon, including a mid-redraw history clear and mouse tracking in the cell widget. These exercise fragmented and coalesced synchronized updates, deadline renewal, cursor-only updates, rolling history, graphics placement, composition, input and automatic replies. Herdrlet's `scrollbar_leaves_the_last_column_and_next_row_intact` test checks rendered cells with the NSH TUI backend.
 
 | Environment | 0.1.4 baseline with isolated Core 0.1.23 |
 | --- | --- |

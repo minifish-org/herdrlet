@@ -1,23 +1,17 @@
-use std::time::{Duration, Instant};
-
 use nsh_core::{keymap::Modifiers, platform::Lifecycle, prelude::*};
 use nsh_ghostty::GhosttyTerminalApi;
 
-use crate::hosts::Host;
-
-use super::{TerminalTarget, WindowState, colors};
+use super::{WindowState, colors};
 
 #[derive(Clone, Copy)]
 pub(super) struct Session {
     suspended: Signal<bool>,
-    pending: Stored<Option<(TerminalTarget, Instant)>>,
 }
 
 impl Session {
     pub(super) fn new() -> Self {
         Self {
             suspended: signal(false),
-            pending: stored(None),
         }
     }
 
@@ -25,7 +19,7 @@ impl Session {
         effect(move || match lifecycle() {
             Lifecycle::Background if !self.is_suspended() => {
                 self.suspended.set(true);
-                self.restore_current(state);
+                state.recover("App suspended");
                 state.setup.suspend_remote();
             }
             Lifecycle::Active if self.is_suspended() => {
@@ -50,76 +44,6 @@ impl Session {
 
     pub(super) fn is_suspended(self) -> bool {
         self.suspended.get_untracked()
-    }
-
-    pub(super) fn restore_current(self, state: WindowState) {
-        let Some(target) = state.selected.get_untracked() else {
-            return;
-        };
-        self.pending
-            .replace(Some((target, Instant::now() + Duration::from_millis(200))));
-        state.viewer.replace(None);
-        state.attached.set(false);
-        state.screen_grid.set(None);
-        state.notice.set("Reconnecting…".into());
-    }
-
-    pub(super) fn restore(self, state: WindowState) -> bool {
-        if state.setup.editing_ssh.get_untracked() || state.viewport.get_untracked().is_none() {
-            return false;
-        }
-        let Some((target, retry_at)) = self.pending.get() else {
-            return false;
-        };
-        if Instant::now() < retry_at {
-            return false;
-        }
-        let Some(machine) = state.setup.machine(&target.host) else {
-            self.clear_restore();
-            return false;
-        };
-        let (connected, available, notice) = machine.listing.with_untracked(|listing| {
-            (
-                listing.connected,
-                listing
-                    .terminals
-                    .get(&target.address)
-                    .is_some_and(|terminal| terminal.available()),
-                listing.notice.clone(),
-            )
-        });
-        if connected && available {
-            let show_hosts = state.narrow_sidebar_open.get_untracked();
-            state.start_attachment(target, false);
-            state.narrow_sidebar_open.set(show_hosts);
-            true
-        } else if connected {
-            self.clear_restore();
-            state.detach("Terminal has ended");
-            true
-        } else {
-            if let Some(notice) = notice
-                && state.notice.get_untracked() != notice
-            {
-                state.notice.set(notice);
-            }
-            false
-        }
-    }
-
-    pub(super) fn clear_restore(self) {
-        self.pending.replace(None);
-    }
-
-    pub(super) fn forget(self, host: &Host) {
-        self.pending.with(|target| {
-            if target
-                .as_ref()
-                .is_some_and(|(target, _)| &target.host == host)
-            {
-                *target = None;
-            }
-        });
     }
 }
 

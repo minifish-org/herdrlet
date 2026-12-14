@@ -19,11 +19,31 @@ pub enum Host {
     Ssh(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalTarget {
+    pub host: Host,
+    pub identity: crate::core::Identity,
+    pub address: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct DesktopPreferences {
+    pub sidebar_width: Option<u16>,
+    pub sidebar_hidden: bool,
+    pub font_size: Option<u8>,
+    pub option_as_alt: [bool; 2],
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default)]
 pub struct Hosts {
     pub ssh: Vec<String>,
     pub last: Option<Host>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<DesktopPreferences>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalTarget>,
 }
 
 impl Hosts {
@@ -33,6 +53,27 @@ impl Hosts {
 
     pub fn remember(&mut self, host: Host) -> io::Result<()> {
         self.save_success(&config_root()?, host, true)
+    }
+
+    pub fn save_desktop(&mut self, value: DesktopPreferences) -> io::Result<()> {
+        self.update(&config_root()?, |saved| {
+            saved.desktop.replace(value) != Some(value)
+        })
+    }
+
+    pub fn save_terminal(&mut self, target: &TerminalTarget) -> io::Result<()> {
+        self.update(&config_root()?, |saved| saved.record_terminal(target))
+    }
+
+    fn record_terminal(&mut self, target: &TerminalTarget) -> bool {
+        if !target.identity.known()
+            || self.last.as_ref() != Some(&target.host)
+            || self.terminal.as_ref() == Some(target)
+        {
+            return false;
+        }
+        self.terminal = Some(target.clone());
+        true
     }
 
     pub fn learn(&mut self, address: String) -> io::Result<()> {
@@ -112,6 +153,7 @@ impl Hosts {
         }
         if select && self.last.as_ref() != Some(&host) {
             self.last = Some(host);
+            self.terminal = None;
             changed = true;
         }
         changed
@@ -122,6 +164,7 @@ impl Hosts {
         self.ssh.retain(|alias| alias != address);
         if matches!(&self.last, Some(Host::Ssh(alias)) if alias == address) {
             self.last = None;
+            self.terminal = None;
             return true;
         }
         self.ssh.len() != count
@@ -263,5 +306,31 @@ mod tests {
         })();
         let cleanup = fs::remove_dir_all(folder);
         result.and(cleanup)
+    }
+
+    #[test]
+    fn last_terminal_is_scoped_to_the_successfully_selected_host() {
+        let host = Host::Ssh("work".into());
+        let target = TerminalTarget {
+            host: host.clone(),
+            address: "t1".into(),
+            identity: crate::core::Identity {
+                core_id: "one".into(),
+                created_ms: 700,
+                pid: Some(99),
+            },
+        };
+        let mut saved: Hosts = serde_json::from_str(r#"{"last":"local","ssh":["work"]}"#).unwrap();
+        assert!(!saved.record_terminal(&target));
+        saved.record(host.clone(), true);
+        assert!(saved.record_terminal(&target));
+        assert!(!saved.record_terminal(&target));
+        let mut other: Hosts =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(other.terminal.as_ref(), Some(&target));
+        other.record(Host::Local, true);
+        assert!(other.terminal.is_none());
+        saved.remove("work");
+        assert!(saved.terminal.is_none());
     }
 }

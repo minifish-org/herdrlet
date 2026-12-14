@@ -1739,9 +1739,10 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "herdrlet"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "crossterm",
  "libc",
  "nsh-base",
@@ -2530,7 +2531,7 @@ dependencies = [
 [[package]]
 name = "nsh-ghostty"
 version = "0.1.0"
-source = "git+https://github.com/minifish-org/nsh-ghostty?rev=9ce0862ff6a65d23975e021961d11985bff090e7#9ce0862ff6a65d23975e021961d11985bff090e7"
+source = "git+https://github.com/minifish-org/nsh-ghostty?rev=43afd626f96de9f6bbfafe535898d2a0908afdac#43afd626f96de9f6bbfafe535898d2a0908afdac"
 dependencies = [
  "base64 0.22.1",
  "ghostty-vt",

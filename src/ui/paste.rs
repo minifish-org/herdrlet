@@ -35,7 +35,7 @@ pub(super) fn finder_file(state: WindowState, bytes: &[u8]) -> bool {
     else {
         return false;
     };
-    if !state.attached.get_untracked() {
+    if !state.attached.get_untracked() || state.observing.get_untracked() {
         return false;
     }
     let Some(image) = macos::copied_file(path) else {
@@ -46,6 +46,8 @@ pub(super) fn finder_file(state: WindowState, bytes: &[u8]) -> bool {
 }
 
 enum Item {
+    #[cfg(target_os = "macos")]
+    Files(Vec<std::path::PathBuf>),
     Text(String),
     CtrlV,
     #[cfg(target_os = "macos")]
@@ -55,6 +57,13 @@ enum Item {
 }
 
 async fn read(ctrl_v: bool) -> Result<Item, String> {
+    #[cfg(target_os = "macos")]
+    if !ctrl_v
+        && !settings().frontend.is_tui()
+        && let Some(files) = macos::files()?
+    {
+        return Ok(Item::Files(files));
+    }
     #[cfg(target_os = "macos")]
     if let Some(image) = macos::image(ctrl_v)? {
         return Ok(Item::Image(image));
@@ -77,7 +86,7 @@ async fn read(ctrl_v: bool) -> Result<Item, String> {
 }
 
 fn paste(state: WindowState, ctrl_v: bool) {
-    if !state.attached.get_untracked() {
+    if !state.attached.get_untracked() || state.observing.get_untracked() {
         return;
     }
     let generation = state.generation.get_untracked();
@@ -91,6 +100,8 @@ fn paste(state: WindowState, ctrl_v: bool) {
         };
         match item {
             Ok(Item::Text(text)) => api.paste(text),
+            #[cfg(target_os = "macos")]
+            Ok(Item::Files(files)) => files_for_terminal(state, files),
             Ok(Item::CtrlV) => api.send_key(
                 "v",
                 "KeyV",
@@ -133,7 +144,131 @@ fn image_name(bytes: &[u8]) -> Result<&'static str, String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn drop_files(state: WindowState, event: &nsh_core::element::FileDropEvent) {
+    if !state.attached.get_untracked() || state.observing.get_untracked() {
+        return;
+    }
+    let paths = event
+        .uris
+        .iter()
+        .map(|url| macos::resolve(&objc2_foundation::NSString::from_str(url)))
+        .collect::<Result<Vec<_>, _>>();
+    match paths {
+        Ok(paths) if !paths.is_empty() => files_for_terminal(state, paths),
+        Ok(_) => state.notice.set("Drop files from Finder".into()),
+        Err(err) => state.notice.set(err),
+    }
+}
+
+// Leave room for the opening and closing bracketed-paste sequences.
+const MAX_PATH_BYTES: usize = super::MAX_INPUT_BYTES - 12;
+
+#[cfg(target_os = "macos")]
+fn quoted_paths(paths: &[std::path::PathBuf]) -> Result<String, String> {
+    let mut result = String::new();
+    for path in paths {
+        let value = path.to_str().ok_or("Filename is not valid UTF-8")?;
+        result.push_str(&path_for_paste(value.to_owned())?);
+        if result.len() > MAX_PATH_BYTES {
+            return Err("Too many file paths".into());
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(target_os = "macos")]
+fn files_for_terminal(state: WindowState, files: Vec<std::path::PathBuf>) {
+    let Some(target) = state.selected.get_untracked() else {
+        return;
+    };
+    if files.is_empty() || !state.attached.get_untracked() || state.observing.get_untracked() {
+        return;
+    }
+    let paths = match quoted_paths(&files) {
+        Ok(text) => text,
+        Err(error) => {
+            state.notice.set(error);
+            return;
+        }
+    };
+    let crate::hosts::Host::Ssh(host) = target.host else {
+        if let Some(api) = state.terminal_handle() {
+            api.paste(paths);
+            state.focus_terminal();
+        }
+        return;
+    };
+    let generation = state.generation.get_untracked();
+    state.menu_open.set(true);
+    state.setup.await_result(async move {
+        let count = files.len();
+        let names = files
+            .iter()
+            .take(4)
+            .filter_map(|p| p.file_name()?.to_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = if count > 4 { "…" } else { "" };
+        let answer = nsh_base::alert_dialog()
+            .title(format!("Upload to {host}?"))
+            .description(format!(
+                "{names}{more}\nPaste the remote paths after upload. Up to 8 MiB per file."
+            ))
+            .cancel("cancel", "Cancel")
+            .action("upload", format!("Upload {count}"))
+            .show()
+            .await;
+        state.menu_open.set(false);
+        if state.generation.get_untracked() != generation || !state.attached.get_untracked() {
+            return;
+        }
+        state.focus_terminal();
+        if answer.is_ok_and(|a| a.action.as_deref() == Some("upload")) {
+            let sources = files.into_iter().map(Source::File).collect();
+            transfer(state, sources, format!("Uploading to {host}…"));
+        }
+    });
+}
+
+enum Source {
+    Image(Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>),
+    #[cfg(target_os = "macos")]
+    File(std::path::PathBuf),
+}
+
+impl Source {
+    fn read(self) -> Result<(String, Vec<u8>), String> {
+        match self {
+            Self::Image(read) => {
+                let bytes = read()?;
+                Ok((image_name(&bytes)?.to_owned(), bytes))
+            }
+            #[cfg(target_os = "macos")]
+            Self::File(path) => {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or("Invalid filename")?
+                    .to_owned();
+                Ok((name, macos::read_file(path)?))
+            }
+        }
+    }
+}
+
 fn upload(state: WindowState, read: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static) {
+    transfer(
+        state,
+        vec![Source::Image(Box::new(read))],
+        "Pasting image…".into(),
+    );
+}
+
+fn transfer(state: WindowState, sources: Vec<Source>, notice: String) {
+    if !state.attached.get_untracked() || state.observing.get_untracked() {
+        return;
+    }
     let Some(target) = state.selected.get_untracked() else {
         return;
     };
@@ -147,17 +282,35 @@ fn upload(state: WindowState, read: impl FnOnce() -> Result<Vec<u8>, String> + S
             return None;
         }
         let task = settings().runtime.spawn(async move {
-            let bytes = tokio::task::spawn_blocking(read)
-                .await
-                .map_err(|e| e.to_string())??;
-            let path = core::put(&endpoint, &target.address, image_name(&bytes)?, bytes).await?;
-            path_for_paste(path)
+            let mut upload =
+                core::Uploader::connect(&endpoint, target.address, target.identity).await?;
+            let mut combined = String::new();
+            for (i, source) in sources.into_iter().enumerate() {
+                let send = async {
+                    let (name, bytes) = tokio::task::spawn_blocking(move || source.read())
+                        .await
+                        .map_err(|e| e.to_string())??;
+                    path_for_paste(upload.put(&name, bytes).await?)
+                }
+                .await;
+                match send {
+                    Ok(text) if combined.len() + text.len() <= MAX_PATH_BYTES => {
+                        combined.push_str(&text)
+                    }
+                    Ok(_) => return Err(format!("{} uploaded, paths too long to paste", i + 1)),
+                    Err(err) if i > 0 => {
+                        return Err(format!("{i} uploaded, no paths pasted — {err}"));
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(combined)
         });
         viewer.upload = Some(Upload(task.abort_handle()));
         Some(task)
     });
     let Some(task) = task else { return };
-    state.notice.set("Pasting image…".into());
+    state.notice.set(notice);
     state.setup.await_result(async move {
         let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
         if state.generation.get_untracked() != generation || !state.attached.get_untracked() {
@@ -175,7 +328,7 @@ fn upload(state: WindowState, read: impl FnOnce() -> Result<Vec<u8>, String> + S
                     api.paste(path);
                 }
             }
-            Err(error) => state.notice.set(format!("Image paste failed — {error}")),
+            Err(error) => state.notice.set(format!("Paste failed — {error}")),
         }
     });
 }
@@ -183,7 +336,7 @@ fn upload(state: WindowState, read: impl FnOnce() -> Result<Vec<u8>, String> + S
 fn path_for_paste(path: String) -> Result<String, String> {
     // A newline can submit a draft even inside quotes without bracketed paste.
     if !std::path::Path::new(&path).is_absolute() || path.chars().any(char::is_control) {
-        return Err("Invalid image path from Herdr".into());
+        return Err("Invalid file path".into());
     }
     // Pi keeps the literal path in its editor. Separate it from the next word.
     if path

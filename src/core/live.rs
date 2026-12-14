@@ -1,0 +1,228 @@
+//! Opt-in interoperability test. All hc processes see a new private socket,
+//! state directory and HOME. Never use the login session's default Core.
+use super::*;
+use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, process::Command};
+
+struct Sandbox(PathBuf);
+
+impl Sandbox {
+    fn start() -> Self {
+        let dir = PathBuf::from(format!("/tmp/herdrlet-live-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let host = Self(dir);
+        let start = host.hc().args(["server", "start"]).output().unwrap();
+        assert!(
+            start.status.success(),
+            "{}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        host
+    }
+
+    fn hc(&self) -> Command {
+        let mut hc = Command::new("hc");
+        hc.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", &self.0)
+            .env("HC_SESSION", "herdrlet-live")
+            .env("HC_SOCKET", self.0.join("hc.sock"))
+            .env("XDG_CONFIG_HOME", &self.0)
+            .env("XDG_STATE_HOME", &self.0)
+            .env("XDG_RUNTIME_DIR", &self.0);
+        hc
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        if self
+            .hc()
+            .args(["server", "stop"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+        {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+async fn next(a: &mut Attachment) -> ViewerEvent {
+    match timeout(Duration::from_secs(5), a.events.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        ViewerEvent::Closed(e) | ViewerEvent::Ended(e) => panic!("{e}"),
+        event => event,
+    }
+}
+
+async fn paint(a: &mut Attachment, expected: Grid) {
+    loop {
+        match next(a).await {
+            ViewerEvent::Grid(size) => {
+                assert_eq!(size, expected);
+                assert!(matches!(next(a).await, ViewerEvent::Output(_)));
+                break;
+            }
+            ViewerEvent::Output(_) => {}
+            _ => panic!("expected a replacement paint"),
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the hc executable, starts its own disposable Core"]
+async fn observe_resize_resume_and_share_labels() {
+    let host = Sandbox::start();
+    let endpoint = Endpoint::Local(host.0.join("hc.sock"));
+    let (_, features, t, _) = open::<Terminal>(
+        &endpoint,
+        "terminal.run",
+        json!({
+            "argv":["/bin/cat"],"cwd":host.0,"no_parent":true,"labels":{"fixture":"kept"}
+        }),
+    )
+    .await
+    .unwrap();
+    let identity = t.identity(&features.core_id);
+    assert!(identity.known());
+    let large = Grid {
+        cols: 111,
+        rows: 38,
+    };
+    let small = Grid { cols: 42, rows: 20 };
+    let display = Display {
+        fg: 0x1b2331,
+        bg: 0xf8f9fb,
+        cell: Some([16, 36]),
+    };
+    // The preferred directory is data, even with shell metacharacters.
+    let preferred = host.0.join("it's 中文 $(false)");
+    fs::create_dir(&preferred).unwrap();
+    let mut lookup = endpoint.connect().await.unwrap();
+    lookup.negotiate().await.unwrap();
+    let (chosen, _) = host_defaults(&mut lookup, preferred.to_str())
+        .await
+        .unwrap();
+    assert_eq!(Path::new(&chosen), preferred);
+    fs::remove_dir(&preferred).unwrap();
+    let (fallback, _) = host_defaults(&mut lookup, preferred.to_str())
+        .await
+        .unwrap();
+    assert_eq!(Path::new(&fallback), host.0);
+    let mut stale = identity.clone();
+    stale.created_ms += 1;
+    assert!(
+        Uploader::connect(&endpoint, t.address.clone(), stale.clone())
+            .await
+            .is_err()
+    );
+
+    // No other viewer is attached. A stale resume would resize this PTY
+    // before an identity check on the attach response could reject it.
+    let invalid = AttachRequest {
+        identity: stale,
+        terminal: t.address.clone(),
+        grid: small,
+        mode: AttachMode::Resume,
+        display,
+        history: 0,
+    };
+    assert!(
+        invalid
+            .connect(&endpoint, AttachMode::Resume)
+            .await
+            .is_err()
+    );
+    let (unchanged, _) = request::<Terminal>(
+        &mut lookup,
+        2,
+        "terminal.get",
+        json!({"terminal": t.address}),
+    )
+    .await
+    .unwrap();
+    assert_ne!(t.grid(), small);
+    assert_eq!(unchanged.grid(), t.grid());
+
+    let attach = |grid, mode| {
+        Attachment::start(
+            &Handle::current(),
+            endpoint.clone(),
+            AttachRequest {
+                identity: identity.clone(),
+                terminal: t.address.clone(),
+                grid,
+                mode,
+                display,
+                history: 30,
+            },
+        )
+    };
+    let mut owner = attach(large, AttachMode::Control);
+    assert!(matches!(
+        next(&mut owner).await,
+        ViewerEvent::Attached { observing: false }
+    ));
+    assert!(matches!(next(&mut owner).await, ViewerEvent::Output(_)));
+    let mut observer = attach(small, AttachMode::Observe);
+    assert!(matches!(
+        next(&mut observer).await,
+        ViewerEvent::Attached { observing: true }
+    ));
+    paint(&mut observer, large).await;
+    for cmd in [
+        ViewerCommand::Input(b"do-not-send".to_vec()),
+        ViewerCommand::Automatic(vec![27]),
+        ViewerCommand::Resize(small),
+        ViewerCommand::Focus(true),
+        ViewerCommand::Facts(display),
+    ] {
+        observer.send(cmd).unwrap();
+    }
+    assert!(
+        timeout(Duration::from_millis(150), owner.events.recv())
+            .await
+            .is_err()
+    );
+    let mut other = attach(small, AttachMode::Resume);
+    assert!(matches!(
+        next(&mut other).await,
+        ViewerEvent::Attached { observing: true }
+    ));
+    paint(&mut other, large).await;
+    owner.send(ViewerCommand::Resize(small)).unwrap();
+    paint(&mut observer, small).await;
+    paint(&mut other, small).await;
+    let mut catalog = Catalog::start(&Handle::current(), endpoint.clone());
+    timeout(Duration::from_secs(4), catalog.listing.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    for edit in [Label::Seen(0), Label::Pinned(true)] {
+        let reply = catalog
+            .label(t.address.clone(), identity.clone(), edit)
+            .unwrap();
+        timeout(Duration::from_secs(4), reply)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+    let (_, _, updated, _) =
+        open::<Terminal>(&endpoint, "terminal.get", json!({"terminal":t.address}))
+            .await
+            .unwrap();
+    assert_eq!(updated.identity(&features.core_id), identity);
+    assert_eq!(updated.grid(), small);
+    assert!(updated.pinned());
+    assert_eq!(updated.seen(), Some(0));
+    assert_eq!(updated.labels["fixture"], "kept");
+    drop((owner, observer, other));
+    let mut resumed = attach(small, AttachMode::Resume);
+    assert!(matches!(
+        next(&mut resumed).await,
+        ViewerEvent::Attached { observing: false }
+    ));
+}
