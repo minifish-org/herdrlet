@@ -567,7 +567,7 @@ impl ConnectionSetup {
             }
             match result {
                 Ok(key) => {
-                    set_clipboard(key).await;
+                    set_clipboard_text(key).await;
                     self.mobile_notice
                         .set("Add this public key to your SSH account on the host.".into());
                 }

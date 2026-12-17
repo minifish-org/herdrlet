@@ -81,7 +81,7 @@ async fn read(ctrl_v: bool) -> Result<Item, String> {
     Ok(if ctrl_v {
         Item::CtrlV
     } else {
-        Item::Text(clipboard_string().await)
+        Item::Text(clipboard_text().await)
     })
 }
 

@@ -95,7 +95,7 @@ pub(super) fn copy(state: WindowState) {
     if let Some(api) = attached_terminal(state) {
         let selection = api.selection_text();
         if !selection.is_empty() {
-            drop(set_clipboard(selection));
+            drop(set_clipboard_text(selection));
         }
     }
 }

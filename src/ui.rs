@@ -21,7 +21,7 @@ use nsh_core::{
         AnyElement,
         desktop::{OpenChange, quit, title_bar, window as app_window, window_state},
     },
-    keymap::When,
+    keymap::{OverFocused, When},
     platform::{Idiom, Lifecycle},
     prelude::*,
 };
@@ -805,7 +805,7 @@ fn ClientWindow() -> impl IntoElement {
     };
     let shortcuts = KeyOptions {
         when: When::Always,
-        over_focused: true,
+        over_focused: OverFocused::Always,
         ..Default::default()
     };
     let (new_key, clipboard_keys) = if settings().frontend.is_tui() {
@@ -1278,7 +1278,7 @@ fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
                 && state.attached.get_untracked()
                 && !state.observing.get_untracked()
             {
-                drop(set_clipboard(text.to_string()));
+                drop(set_clipboard_text(text.to_string()));
             }
         })
         .w(width)
