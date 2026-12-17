@@ -5,7 +5,7 @@ use nsh_core::{
         desktop::{MenuItem, popup_menu},
         input,
     },
-    keymap::{Keystroke, When},
+    keymap::{Keystroke, OverFocused, When},
     prelude::*,
 };
 use nsh_ghostty::{FONT_SIZE, GhosttyTerminal, GhosttyTerminalApi};
@@ -16,8 +16,8 @@ pub(super) fn enabled() -> bool {
     cfg!(target_os = "macos") && !settings().frontend.is_tui()
 }
 
-// The cell widget doesn't bind these keys. Modified Return would otherwise
-// submit and blur its single-line input.
+// Let Ghostty encode these keys in the program's negotiated keyboard mode.
+// NSH also binds F2 and Alt+Up, and modified Return can blur its input.
 pub(super) fn tui_keys(panel: View, terminal: ComponentRef<GhosttyTerminal>) -> View {
     let area = element_ref();
     let focused = signal(false);
@@ -30,6 +30,7 @@ pub(super) fn tui_keys(panel: View, terminal: ComponentRef<GhosttyTerminal>) -> 
         let options = KeyOptions {
             when: When::Always,
             for_focus: true,
+            over_focused: OverFocused::Always,
             repeat: true,
             ..Default::default()
         };
