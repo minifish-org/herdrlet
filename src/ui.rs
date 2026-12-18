@@ -1,4 +1,5 @@
 mod activity;
+mod alerts;
 mod connection;
 #[cfg(feature = "mobile")]
 mod mobile;
@@ -129,6 +130,7 @@ struct PendingLaunch {
 #[derive(Clone, Copy)]
 struct WindowState {
     setup: ConnectionSetup,
+    alerts: alerts::Pending,
     collapsed_hosts: Signal<HashSet<Host>>,
     menu_open: Signal<bool>,
     narrow_sidebar_open: Signal<bool>,
@@ -661,6 +663,7 @@ fn ClientWindow() -> impl IntoElement {
     });
     let state = WindowState {
         setup,
+        alerts: alerts::pending(setup),
         collapsed_hosts: signal(HashSet::new()),
         menu_open: signal(false),
         narrow_sidebar_open: signal(false),
@@ -704,6 +707,7 @@ fn ClientWindow() -> impl IntoElement {
         #[cfg(feature = "mobile")]
         mobile: mobile::Session::new(),
     };
+    let banner = alerts::install(state);
     #[cfg(feature = "mobile")]
     if mobile {
         state.mobile.observe_lifecycle(state);
@@ -867,19 +871,17 @@ fn ClientWindow() -> impl IntoElement {
             move || setup.editing_ssh.get(),
             move || connection::panel(state),
         ))
-        .child(when(
-            move || !mobile || sidebar_fits.get() || state.selected.get().is_some(),
-            move || {
-                window_header(
-                    sidebar_open,
-                    sidebar_width,
-                    sidebar_fits,
-                    setup.editing_ssh,
-                    press_sidebar_button,
-                )
-                .z_index(2)
-            },
-        ));
+        .child(
+            window_header(
+                state,
+                sidebar_open,
+                sidebar_width,
+                sidebar_fits,
+                press_sidebar_button,
+            )
+            .when(mobile, |header| header.child(alerts::banner(state, banner)))
+            .z_index(2),
+        );
     if mobile {
         view()
             .flex_1()
@@ -906,10 +908,10 @@ fn title_bar_height() -> Points {
 }
 
 fn window_header(
+    state: WindowState,
     sidebar_open: Memo<bool>,
     sidebar_width: Memo<f32>,
     sidebar_fits: Memo<bool>,
-    editing_ssh: Signal<bool>,
     on_press: impl Fn() + Copy + 'static,
 ) -> View {
     let mobile = settings().frontend.is_mobile();
@@ -924,6 +926,7 @@ fn window_header(
         .h(title_bar_height)
         .flex_row()
         .items_center()
+        .gap(px(6.0))
         .pl(move || {
             if narrow_mobile() {
                 return px(8.0);
@@ -941,7 +944,10 @@ fn window_header(
         })
         .window_drag(!mobile)
         .child(when(
-            move || !editing_ssh.get(),
+            move || {
+                !state.setup.editing_ssh.get()
+                    && (!narrow_mobile() || state.selected.with(Option::is_some))
+            },
             move || {
                 sidebar::icon_button(
                     dynamic(move || {
@@ -980,6 +986,13 @@ fn window_header(
                 .window_drag(false)
             },
         ))
+        .child(sidebar::count_badge(move || {
+            if sidebar_open.get() || state.setup.editing_ssh.get() {
+                0
+            } else {
+                state.alerts.with(BTreeMap::len)
+            }
+        }))
 }
 
 fn terminal_panel(
@@ -1318,17 +1331,20 @@ fn pane_size(state: WindowState, horizontal: bool) -> Points {
 mod tests {
     use super::*;
     #[test]
-    fn switcher_uses_pins_and_manual_names_in_sidebar_order() {
+    fn switcher_numbers_matching_directory_and_agent_labels_in_sidebar_order() {
         let mut listing = Listing::default();
-        for (id, name, pinned, state) in [
-            ("t1", None, false, "live"),
-            ("t2", Some("Build"), true, "live"),
-            ("t3", None, true, "finished"),
+        for (id, program, pinned, state) in [
+            ("t1", "pi", false, "live"),
+            ("t2", "pi", true, "live"),
+            ("t3", "pi", true, "finished"),
+            ("t4", "codex", false, "live"),
+            ("t5", "zsh", false, "live"),
         ] {
             let terminal: Terminal = serde_json::from_value(serde_json::json!({
-                "address": id, "name": name, "title": if name.is_some() { "Override" } else { "Build" }, "state": state,
+                "address": id, "argv": [program], "cwd": "/work/herdrlet", "state": state,
                 "pid": 123, "labels": {"herdr.pinned": if pinned {"1"} else {""}}
-            })).unwrap();
+            }))
+            .unwrap();
             listing.terminals.insert(id.into(), terminal);
         }
         let rows: Vec<_> = terminal_choices(&listing)
@@ -1336,7 +1352,12 @@ mod tests {
             .collect();
         assert_eq!(
             rows,
-            [("t2", "Build".to_owned()), ("t1", "Build 2".to_owned())]
+            [
+                ("t2", "π herdrlet".to_owned()),
+                ("t1", "π herdrlet 2".to_owned()),
+                ("t4", ">_ herdrlet".to_owned()),
+                ("t5", "herdrlet".to_owned()),
+            ]
         );
     }
 

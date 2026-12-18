@@ -13,7 +13,7 @@ use super::{
     LINE_HEIGHT, MIN_SIDEBAR_WIDTH, SIDEBAR_BORDER_WIDTH, SIDEBAR_BUTTON_WIDTH,
     SIDEBAR_RIGHT_INSET, TerminalTarget, WindowState,
     activity::{self, Activity},
-    colors,
+    alerts, colors,
     connection::Machine,
     settings, terminal_choices, title_bar_height,
 };
@@ -269,7 +269,14 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                                 } else {
                                     colors::SECONDARY
                                 }),
-                        ),
+                        )
+                        .child(count_badge(move || {
+                            if expanded.get() {
+                                0
+                            } else {
+                                machine.with(|m| alerts::host_count(state.alerts, &m.host))
+                            }
+                        })),
                 )
                 .child(
                     add_button(
@@ -343,6 +350,27 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                     },
                 ))
         }))
+}
+
+pub(super) fn count_badge(count: impl Fn() -> usize + Copy + 'static) -> impl IntoElement {
+    when(
+        move || count() > 0,
+        move || {
+            view()
+                .flex_shrink_0()
+                .pointer_events(PointerEvents::None)
+                .rounded(px(9.0))
+                .bg(colors::SELECTED)
+                .px(px(6.0))
+                .label(move || format!("{} pending", count()))
+                .child(
+                    text(move || count().to_string())
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(colors::TEXT),
+                )
+        },
+    )
 }
 
 fn open_machine_menu(state: WindowState, host: Host, position: Point<Points>) {

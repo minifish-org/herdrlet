@@ -103,6 +103,7 @@ build() {
 build desktop "$app/Contents/MacOS/herdrlet"
 build tui "$tui/herdrlet-tui"
 install -m 644 assets/herdrlet-icon.icns "$app/Contents/Resources/herdrlet-icon.icns"
+install -m 644 assets/sounds/Complete.wav assets/sounds/Needs-Input.wav "$app/Contents/Resources/"
 for resources in "$app/Contents/Resources" "$tui"; do
     install -m 644 LICENSE "$resources/LICENSE.txt"
     if [ -n "$notices" ]; then

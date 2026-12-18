@@ -19,7 +19,7 @@ pub enum Host {
     Ssh(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TerminalTarget {
     pub host: Host,
     pub identity: crate::core::Identity,

@@ -97,11 +97,21 @@ Drag the sidebar’s right edge to adjust its width on desktop. Click the sideba
 
 At widths below 408 points the sidebar hides automatically. Click the sidebar icon to open the sidebar over the terminal, then choose a row. Widening the client restores the previous sidebar setting and width.
 
-A terminal keeps its assigned name. Otherwise its label uses the reported title, then the folder or the running program and folder. The sidebar shows the reported status and elapsed time. Right-click a row or long-press it on mobile to **Pin** or **Unpin** within that machine.
+The sidebar follows the current folder. In a folder called `herdrlet`, a shell shows `herdrlet`, Pi shows `π herdrlet` and Codex shows `>_ herdrlet`. A second Pi in the same folder shows `π herdrlet 2`. Status and elapsed time appear separately. Right-click a row or long-press it on mobile to **Pin** or **Unpin** within that machine.
 
 **Done** marks a completed turn you haven’t seen. Opening its output in the foreground, including an explicit View Only visit, updates the shared read marker. Restoring a window at startup leaves the marker alone.
 
 After a temporary disconnect, Herdrlet checks that the same Core and process are still available and retries with increasing delays. If another device has taken over at a different size, the restored view follows its grid in View Only. **Reconnect** lets you retry a failed connection. Herdrlet warns when an SSH host reports that programs will stop at the last logout.
+
+### Agent alerts
+
+Herdrlet alerts you when an agent reports completion, asks for help or reports an error. A terminal you're already viewing in the foreground stays quiet. Opening or reconnecting restores pending counts without replaying alerts. Collapse a host or hide the sidebar to see its count.
+
+- **Mac app** — Allow notifications when prompted. Completed turns have one chime. Approval, questions, sign-in and errors share a second chime. The Dock shows the pending count. macOS notification settings and Focus control delivery and sound.
+- **TUI** — The outer terminal receives a bell (BEL) and controls how it sounds. The sidebar shows the agent's status.
+- **iPhone and iPad** — A brief banner appears while the app is active. There are no push notifications.
+
+Click a Mac notification or tap a banner to open another terminal in **View Only**. Alerts show the host, the Core terminal name or number, and the event. Folder names, automatic titles, commands and output stay out of notifications.
 
 ### Drop or paste Finder files
 

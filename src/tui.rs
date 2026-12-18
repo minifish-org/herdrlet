@@ -3,7 +3,7 @@ pub(crate) mod clipboard;
 
 use std::{
     cell::RefCell,
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     rc::Rc,
     sync::{
         OnceLock,
@@ -38,6 +38,12 @@ static FOCUSED: AtomicBool = AtomicBool::new(true);
 
 pub(crate) fn focused() -> bool {
     FOCUSED.load(Ordering::Relaxed)
+}
+
+pub(crate) fn bell() {
+    // Notify the outer terminal. Never send BEL to the attached program.
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(b"\x07").and_then(|()| out.flush());
 }
 
 pub(crate) fn display(dark: bool) -> crate::core::Display {

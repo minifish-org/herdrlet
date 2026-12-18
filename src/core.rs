@@ -31,12 +31,14 @@ pub struct Terminal {
     #[serde(default)]
     rows: u16,
     #[serde(default)]
-    title: String,
-    #[serde(default)]
     labels: BTreeMap<String, String>,
     #[serde(default)]
     pub turn: u64,
     pub status_ms: Option<u64>,
+    // Only live transitions can alert. Snapshots (including missed events)
+    // restore the current state without replaying old notifications.
+    #[serde(skip)]
+    pub status_event: u64,
     name: Option<String>,
     #[serde(default)]
     argv: Vec<String>,
@@ -81,6 +83,11 @@ impl Terminal {
         self.labels.get("herdr.seen")?.parse().ok()
     }
 
+    // Titles, commands and foreground paths may contain private user input.
+    pub fn notification_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.address)
+    }
+
     pub fn pinned(&self) -> bool {
         self.labels
             .get("herdr.pinned")
@@ -97,46 +104,28 @@ impl Terminal {
     }
 
     pub fn label(&self) -> String {
-        if let Some(name) = self.name.as_deref() {
-            return name.to_owned();
-        }
-        let title = self.title.trim();
-        if !title.is_empty() && !title.chars().any(char::is_control) {
-            return title.chars().take(160).collect();
-        }
+        // Programs often animate their terminal title. Keep the row tied to the directory.
+        let folder = self
+            .directory()
+            .map(Path::new)
+            .and_then(|dir| dir.file_name().unwrap_or(dir.as_os_str()).to_str())
+            .filter(|name| !name.chars().any(char::is_control))
+            .unwrap_or(&self.address);
         let foreground = self
             .foreground
             .as_ref()
             .and_then(|foreground| executable_name(&foreground.name));
-        let program = self
+        let app = self
             .status
             .as_ref()
             .filter(|_| !foreground.is_some_and(is_shell))
             .and_then(|status| executable_name(&status.app))
             .or(foreground)
             .or_else(|| self.argv.first().and_then(|arg| executable_name(arg)));
-        let folder = self
-            .foreground
-            .as_ref()
-            .map(|foreground| foreground.cwd.as_str())
-            .filter(|cwd| !cwd.is_empty())
-            .unwrap_or(&self.cwd)
-            .trim_end_matches(['/', '\\'])
-            .rsplit(['/', '\\'])
-            .next()
-            .filter(|folder| !folder.is_empty());
-
-        let program = match program {
-            Some(program) if is_shell(program) => return folder.unwrap_or("Shell").to_owned(),
-            Some("codex") => "Codex",
-            Some("claude" | "claude-code") => "Claude Code",
-            Some("pi" | "pi-coding-agent") => "Pi",
-            Some(program) => program,
-            _ => return folder.unwrap_or("Terminal").to_owned(),
-        };
-        match folder {
-            Some(folder) => format!("{program} · {folder}"),
-            None => program.to_owned(),
+        match app {
+            Some("codex") => format!(">_ {folder}"),
+            Some("pi" | "pi-coding-agent") => format!("π {folder}"),
+            _ => folder.to_owned(),
         }
     }
 
@@ -171,6 +160,13 @@ pub struct Status {
     pub progress: Option<u8>,
     #[serde(default)]
     app: String,
+}
+
+impl Status {
+    fn phase(&self) -> (&str, Option<&str>) {
+        let request = self.kind.as_deref().filter(|_| self.state == "blocked");
+        (&self.state, request)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -266,7 +262,7 @@ impl Listing {
             Some("finished" | "removed") => {
                 self.terminals.remove(address);
             }
-            Some(kind @ ("lost" | "status" | "labels" | "turn" | "title")) => {
+            Some(kind @ ("lost" | "status" | "labels" | "turn")) => {
                 let Some(terminal) = self.terminals.get_mut(address) else {
                     return Ok(false);
                 };
@@ -276,13 +272,24 @@ impl Listing {
                         terminal.foreground = None;
                     }
                     "status" => {
-                        terminal.status = decode_value(data["status"].clone())?;
+                        let status: Option<Status> = decode_value(data["status"].clone())?;
+                        if terminal.status.as_ref().map(Status::phase)
+                            != status.as_ref().map(Status::phase)
+                        {
+                            terminal.status_event = seq;
+                        }
+                        terminal.status = status;
                         terminal.status_ms = data["status_ms"].as_u64();
                     }
                     "turn" => terminal.turn = decode_value(data["turn"].clone())?,
-                    "labels" => terminal.labels = decode_value(data["labels"].clone())?,
-                    "title" => {
-                        terminal.title = data["title"].as_str().unwrap_or_default().to_owned()
+                    "labels" => {
+                        terminal.labels = decode_value(data["labels"].clone())?;
+                        // Marking a completed turn unread again only restores its badge.
+                        if terminal.seen().is_some_and(|seen| seen >= terminal.turn)
+                            && terminal.status.as_ref().is_some_and(|s| s.state == "done")
+                        {
+                            terminal.status_event = 0;
+                        }
                     }
                     _ => unreachable!(),
                 }
@@ -1072,18 +1079,19 @@ mod tests {
     }
 
     #[test]
-    fn status_title_turn_and_labels_share_the_event_sequence() {
+    fn title_events_advance_the_sequence_without_changing_the_row() {
         let mut l = Listing::default();
         for (seq, kind, data) in [
             (
                 1,
                 "created",
-                json!({"address":"t1","state":"live","created_ms":80,"pid":63}),
+                json!({"address":"t1","state":"live","created_ms":80,"pid":63,
+                       "cwd":"/work/herdrlet","title":"⠴ herdrlet"}),
             ),
             (
                 2,
                 "status",
-                json!({"status":{"state":"idle"},"status_ms":107}),
+                json!({"status":{"app":"codex","state":"idle"},"status_ms":107}),
             ),
             (3, "turn", json!({"turn":2})),
             (4, "title", json!({"title":"Build output"})),
@@ -1093,20 +1101,20 @@ mod tests {
                 json!({"labels":{"herdr.pinned":"1","herdr.seen":"1"}}),
             ),
         ] {
-            assert!(
-                l.apply(&notification(
+            let changed = l
+                .apply(&notification(
                     "event",
-                    json!({
-                        "type":kind,"seq":seq,"terminal":"t1","data":data
-                    })
+                    json!({"type":kind,"seq":seq,"terminal":"t1","data":data}),
                 ))
-                .unwrap()
-            );
+                .unwrap();
+            assert_eq!(l.seq, seq);
+            assert_eq!(changed, kind != "title");
         }
         let t = &l.terminals["t1"];
         assert_eq!((t.turn, t.seen(), t.status_ms), (2, Some(1), Some(107)));
         assert!(t.pinned());
-        assert_eq!(t.label(), "Build output");
+        assert_eq!(t.label(), ">_ herdrlet");
+        assert_eq!(t.notification_name(), "t1");
         assert_ne!(t.identity("a"), t.identity("b"));
         assert!(t.identity("a").known());
         assert_eq!(Label::Seen(2).change(t), Some(json!({"herdr.seen":"2"})));
@@ -1148,6 +1156,51 @@ mod tests {
     fn notification(method: &str, params: Value) -> Vec<u8> {
         let json = json!({"jsonrpc":"2.0", "method":method, "params":params});
         format!("{json}\n").into_bytes()
+    }
+
+    #[test]
+    fn only_live_changes_start_a_new_alert() {
+        let mut list = Listing::default();
+        let snapshot = json!([{"address":"t1","state":"live","pid":123,"created_ms":45,
+            "status":{"state":"blocked","kind":"permission"}}]);
+        list.replace(1, decode_value(snapshot.clone()).unwrap());
+        let mut event = |seq, kind, data: Value| {
+            list.apply(&notification(
+                "event",
+                json!({
+                    "seq":seq,"terminal":"t1","type":kind,"data":data
+                }),
+            ))
+            .unwrap();
+            list.terminals["t1"].status_event
+        };
+        let progress = json!({"status":{"state":"blocked","kind":"permission","progress":25}});
+        assert_eq!(event(2, "status", progress.clone()), 0);
+        assert_eq!(
+            event(
+                3,
+                "status",
+                json!({"status":{"state":"blocked","kind":"question"}})
+            ),
+            3
+        );
+        assert_eq!(event(4, "status", progress.clone()), 4);
+        assert_eq!(event(5, "status", progress), 4);
+        let working = json!({"status":{"state":"working"}});
+        let done = json!({"status":{"state":"done"}});
+        event(6, "status", working.clone());
+        assert_eq!(event(7, "status", done.clone()), 7);
+        assert_eq!(event(8, "turn", json!({"turn":1})), 7);
+        assert_eq!(event(9, "labels", json!({"labels":{"herdr.seen":"1"}})), 0);
+        assert_eq!(event(10, "labels", json!({"labels":{}})), 0);
+        event(11, "status", working);
+        assert_eq!(event(12, "status", done), 12);
+        list.apply(&notification(
+            "missed",
+            json!({"seq":20,"terminals":snapshot}),
+        ))
+        .unwrap();
+        assert_eq!(list.terminals["t1"].status_event, 0);
     }
 
     #[test]
@@ -1207,7 +1260,7 @@ mod tests {
             json!({"pid":101, "name":"codex", "argv":["codex", "a prompt"], "cwd":"/work/herdrlet"}),
         );
         assert!(listing.apply(&codex).unwrap());
-        assert_eq!(listing.terminals["t1"].label(), "Codex · herdrlet");
+        assert_eq!(listing.terminals["t1"].label(), ">_ herdrlet");
         let same_label = foreground(
             4,
             json!({"pid":102, "name":"codex", "argv":["codex", "a different prompt"], "cwd":"/work/herdrlet"}),
@@ -1215,6 +1268,7 @@ mod tests {
         assert!(!listing.apply(&same_label).unwrap());
         let node = foreground(5, json!({"name":"node", "cwd":"/work/herdrlet"}));
         assert!(listing.apply(&node).unwrap());
+        assert_eq!(listing.terminals["t1"].label(), "herdrlet");
         let status = |seq, data| {
             notification(
                 "event",
@@ -1226,7 +1280,7 @@ mod tests {
                 .apply(&status(6, json!({"state":"working", "app":"pi"})))
                 .unwrap()
         );
-        assert_eq!(listing.terminals["t1"].label(), "Pi · herdrlet");
+        assert_eq!(listing.terminals["t1"].label(), "π herdrlet");
         let shell = foreground(7, json!({"name":"zsh", "cwd":"/work/herdrlet"}));
         assert!(listing.apply(&shell).unwrap());
         assert_eq!(listing.terminals["t1"].label(), "herdrlet");
@@ -1235,8 +1289,27 @@ mod tests {
         assert_eq!(listing.terminals["t1"].label(), "example");
 
         let terminal = listing.terminals.get_mut("t1").unwrap();
-        terminal.name = Some("My project".into());
-        assert_eq!(terminal.label(), "My project");
+        terminal.name = Some("build".into());
+        assert_eq!(terminal.label(), "example");
+        assert_eq!(terminal.notification_name(), "build");
+    }
+
+    #[test]
+    fn launch_labels_use_only_the_program_and_directory() {
+        for (program, cwd, expected) in [
+            ("/usr/bin/pi-coding-agent", "/work/项目/", "π 项目"),
+            ("codex", "/apps/herdrlet", ">_ herdrlet"),
+            ("-zsh", "/", "/"),
+            ("cargo", "/work/herdrlet", "herdrlet"),
+            ("sh", "", "t9"),
+        ] {
+            let terminal: Terminal = decode_value(json!({
+                "address":"t9", "state":"live", "cwd":cwd, "argv":[program, "private"],
+                "title":"temporary title"
+            }))
+            .unwrap();
+            assert_eq!(terminal.label(), expected);
+        }
     }
 
     #[test]

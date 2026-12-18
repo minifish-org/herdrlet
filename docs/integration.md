@@ -8,22 +8,22 @@ Run these commands in a terminal using a temporary core. Leave the fixture shell
 fixture=$(mktemp -d /tmp/hcv.XXXXXX)
 export HC_SESSION=herdrlet-demo HC_SOCKET="$fixture/hc.sock"
 export XDG_RUNTIME_DIR="$fixture/runtime" XDG_STATE_HOME="$fixture/state" XDG_CONFIG_HOME="$fixture/config"
-mkdir -p "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"
+mkdir -p "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$fixture/herdrlet-fixture"
 
-hc run --bg --name herdrlet-fixture --no-parent -- /bin/sh -i
+hc run --bg --cwd "$fixture/herdrlet-fixture" --no-parent -- /bin/sh -i
 hc ls
 cargo run --locked -- --socket "$HC_SOCKET"
 ```
 
-Choose **herdrlet-fixture** and enter `echo before-close; echo $$`. Close the window. Run these commands from the same fixture shell.
+Choose **herdrlet-fixture** and enter `echo before-close; echo $$`. Close the window. Run these commands from the same fixture shell, using the address from `hc ls` if it differs from `t1`.
 
 ```sh
-hc get herdrlet-fixture
-hc send herdrlet-fixture 'echo while-detached; echo $$'
+hc get t1
+hc send t1 'echo while-detached; echo $$'
 cargo run --locked -- --socket "$HC_SOCKET"
 ```
 
-Choose the same fixture and check the disconnected output and unchanged PID. To compare with the reference client, use `hc attach --observe herdrlet-fixture` at the same grid. Stop the disposable core using `hc server stop` in the same shell when finished.
+Choose the same fixture and check the disconnected output and unchanged PID. To compare with the reference client, use `hc attach --observe t1` at the same grid. Stop the disposable core using `hc server stop` in the same shell when finished.
 
 ## Integration
 
@@ -56,6 +56,44 @@ cargo build --locked --no-default-features --features tui
 ```
 
 The GitHub Actions workflow defines these checks for Apple Silicon macOS and Linux ARM64. It also builds the default desktop and the standalone TUI.
+
+### Automatic terminal names
+
+The sidebar uses the foreground directory reported by Core, then the launch directory, then the terminal address. Only Pi (`π`) and Codex (`>_`) get a prefix. Title events still advance the catalog sequence, so spinner frames never change the row or its number. No name is written back to Core.
+
+In the disposable shell above, try `cd /tmp`, start Pi or Codex, then exit the agent. Check that the row follows the directory and the agent marker disappears on return to the shell. Open another shell in the same directory to check the numeric suffix.
+
+### Agent alerts (2026-12-18)
+
+Core 0.1.23 increments the turn whenever an agent leaves `working`, including cancellation, a request or an error. Only a reported `done` produces the completion chime. A live status change is distinct from a snapshot, a read-marker edit, a title change or a progress update. The client keeps one pending entry per live terminal and uses its Core and process identity when opening it.
+
+Use the disposable Core from the local demo. On macOS run the app bundle from the build directory. The bare Cargo executable lacks the notification bundle and sounds. On the test Mac, opening a copy under `/tmp` returned `UNErrorDomain 1`.
+
+```sh
+stage=$(sh scripts/package-macos.sh --local)
+"$stage/Herdrlet.app/Contents/MacOS/herdrlet" --socket "$HC_SOCKET"
+# After closing the GUI, repeat the check in the TUI.
+"$stage/herdrlet-tui-macos-arm64/herdrlet-tui" --socket "$HC_SOCKET"
+```
+
+Run this in **herdrlet-fixture** and switch away from the terminal before the first request.
+
+```sh
+for phase in working blocked:kind=permission working done working error working idle
+do
+    printf '\033]7501;state=%s:app=fixture\033\\' "$phase"
+    sleep 5
+done
+```
+
+Allow notifications when macOS asks. Expect a request, completion and error in that order. Keep the fixture in view for a second pass and expect silence. A repeat while already in the same state should also stay quiet. Close the client while the request is pending, reopen it, and check the count without a second alert.
+
+Verified with isolated Core 0.1.23 sessions on an Apple M4 running macOS 27.2.1.
+
+- A separately identified test app delivered `Complete.wav` and `Needs-Input.wav` to Notification Center. The Dock count cleared when work resumed. Clicking a request opened **View Only** with the original PID and 200×120 grid. Focus muted both sounds. Audible playback remains **NOT RUN** with Focus off.
+- A tmux capture recorded one BEL per new background event. In Codex 0.178.0-alpha.5, `!sleep 1 && echo $((13237 + 9842))` returned 23079 and reported `done`. A missing provider key reported `error`. Each rang once. The sign-in screen, an offline retry and Esc cancellation stayed quiet.
+- Pi 1.10.0 rang once for its offline project trust prompt at turn zero. Its local `!` command returned the same result but stayed `idle`, so no completion alert fired.
+- The iPhone 17 simulator on iOS 27.2 used SSH to the disposable Core. Tapping opened **View Only**, new work cleared the banner, and a pending request timed out after five seconds. Resume did not replay earlier alerts. Both iOS ARM64 targets built. Physical devices and paid model turns were **NOT RUN**.
 
 ### Display, shared sessions and input (2026-12-14)
 
