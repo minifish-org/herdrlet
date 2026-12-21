@@ -7,7 +7,7 @@ fail() {
     exit 1
 }
 git diff --quiet HEAD -- || fail "Commit and verify the release inputs before packaging."
-extra=$(git ls-files --others --exclude-standard -- src assets scripts ios .github/workflows)
+extra=$(git ls-files --others --exclude-standard -- build.rs .cargo src assets scripts ios .github/workflows)
 [ -z "$extra" ] || fail "Untracked build inputs have no CI evidence."
 command -v gh >/dev/null || fail "GitHub CLI is required to verify release checks."
 

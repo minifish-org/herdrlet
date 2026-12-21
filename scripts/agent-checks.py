@@ -22,6 +22,11 @@ def require(ok, what):
         raise RuntimeError(what)
 
 
+def columns(text):
+    # Our synthetic selection lines contain ASCII and full-width Chinese.
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
 def wait(check, what, timeout=15):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -33,8 +38,9 @@ def wait(check, what, timeout=15):
 
 
 class Fixture:
-    def __init__(self, root):
+    def __init__(self, root, *, disposable_desktop=False):
         self.root = root
+        self.clipboard = disposable_desktop
         self.socket = root / "core.sock"
         self.mux = root / "mux.sock"
         proxy = "http://127.0.0.1:1"
@@ -86,6 +92,29 @@ stream_max_retries = 0
     def grid(self, name):
         term = self.get(name)
         return term["cols"], term["rows"]
+
+    def reset_clipboard(self):
+        require(self.clipboard, "A personal pasteboard must not be used")
+        # A previous successful copy cannot pass a second time.
+        sp.run(["pbcopy"], env=self.env, input=b"before-drag", check=True, timeout=5)
+
+    def expect_clipboard(self, label, wanted):
+        require(self.clipboard, "A personal pasteboard must not be used")
+
+        def read():
+            # Do not translate line endings.
+            return sp.check_output(["pbpaste"], env=self.env, timeout=5).decode("utf-8")
+
+        try:
+            wait(lambda: read() == wanted, f"{label} clipboard mismatch", 5)
+        except TimeoutError:
+            actual = read()
+            mismatch = next((i for i, (a, b) in enumerate(zip(wanted, actual)) if a != b),
+                            min(len(wanted), len(actual)))
+            print(f"{label} expected {len(wanted)} chars, got {len(actual)}, "
+                  f"first difference at offset {mismatch}", flush=True)
+            raise
+        print(f"PASS {label} exact copy ({len(wanted)} characters)", flush=True)
 
     def launch(self, name, program, *args):
         folder = self.root / ("q-" + name)
@@ -198,6 +227,28 @@ class Tui:
     def wheel(self, code):
         self.send(f"\033[<{code};65;12M" * 5)
 
+    def selection(self, name):
+        # Pi copies on mouse-up. Do not even start its drag on a personal desktop.
+        if name == "pi" and not self.f.clipboard:
+            return
+        text = name.upper() + "_" + LINE
+        row, line = next((y, s) for y, s in enumerate(self.pane().splitlines(), 1) if text in s)
+        start = columns(line.partition(text)[0]) + 1
+        end = start + columns(text) - 1
+        if self.f.clipboard:
+            self.f.reset_clipboard()
+        # SGR mouse reports in the outer terminal's one-based cell coordinates.
+        for button, x, kind in [(0, start, "M"), (32, (start + end) // 2, "M"),
+                                (32, end, "M"), (0, end, "m")]:
+            self.send(f"\033[<{button};{x};{row}{kind}")
+            time.sleep(0.05)
+        if name == "codex":
+            self.expect("copy ·")
+            self.send("\x03" if self.f.clipboard else "\x1b")
+            wait(lambda: "copy ·" not in self.pane(), "TUI Codex selection did not clear")
+        if self.f.clipboard:
+            self.f.expect_clipboard(f"TUI {name}", text)
+
     def check(self):
         self.open()
         self.select("shell")
@@ -211,6 +262,7 @@ class Tui:
         self.sample("shell")
         for name in ("codex", "pi"):
             self.sample(name)
+            self.selection(name)
             if name == "codex":
                 self.tm("send-keys", "-t", "trial", "F2")
                 self.expect("Warnings")
@@ -244,15 +296,16 @@ class Tui:
         wait(lambda: len(json.loads(self.f.hc("ls"))["terminals"]) == 4, "Shift+F2 new shell")
         self.close()
         print("PASS TUI scroll, F2, Shift+F2, resize, switch, F10 and reattach", flush=True)
+        print(("PASS" if self.f.clipboard else "NOT RUN") + " TUI clipboard (Codex, Pi)")
 
 
 class Mac:
     """AppKit receives NSEvents inside a test-only build of the desktop binary."""
 
-    def __init__(self, fixture, binary, clipboard):
+    def __init__(self, fixture, binary):
         self.f = fixture
         self.binary = binary
-        self.clipboard = clipboard
+        self.clipboard = fixture.clipboard
 
     def step(self, *args):
         require(self.proc.poll() is None, "Mac GUI exited early")
@@ -290,7 +343,7 @@ class Mac:
         def cell(text, last):
             y, line = next((i, s) for i, s in enumerate(screen) if text in s)
             prefix = line[:line.index(text)] + (text if last else "")
-            x = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in prefix)
+            x = columns(prefix)
             require(y < rows and x <= cols, f"{name} output outside grid")
             return 238 + (x + (-0.32 if last else 0.32)) * cw, 46 + (y + 0.5) * ch
 
@@ -327,31 +380,14 @@ class Mac:
 
     def copy(self, name, start, end=None, *, reverse=False, shift=False, expected=None):
         if self.clipboard:
-            # Fresh marker on every operation. A previous successful copy cannot pass.
-            sp.run(["pbcopy"], env=self.f.env, input=b"before-drag", check=True, timeout=5)
+            self.f.reset_clipboard()
         self.drag(name, start, end, reverse=reverse, shift=shift)
         if name == "codex" and not shift:
             wait(lambda: "copy ·" in self.f.read(name), "Codex did not retain mouse selection")
         if self.clipboard:
             if name != "pi":
                 self.key("c", True)
-            wanted = expected or start
-
-            def read_clipboard():
-                # Do not translate line endings. Compare the exact clipboard string.
-                return sp.check_output(["pbpaste"], env=self.f.env, timeout=5).decode("utf-8")
-
-            try:
-                wait(lambda: read_clipboard() == wanted,
-                     f"{name} clipboard mismatch after {start!r} drag", 5)
-            except TimeoutError:
-                actual = read_clipboard()
-                mismatch = next((i for i, (a, b) in enumerate(zip(wanted, actual)) if a != b),
-                                min(len(wanted), len(actual)))
-                print(f"{name} expected {len(wanted)} chars, got {len(actual)}, "
-                      f"first difference at offset {mismatch}", flush=True)
-                raise
-            print(f"PASS Mac {name} exact copy ({len(wanted)} characters)", flush=True)
+            self.f.expect_clipboard(f"Mac {name}", expected or start)
         elif name == "codex" and not shift:
             self.key("\x1b")
         if name == "codex" and not shift:
@@ -435,7 +471,7 @@ class Mac:
         require(any(line.rstrip().endswith(pi_tail) for line in self.f.read("pi").splitlines()),
                 "Pi draft changed after switching to Codex")
         print("PASS Mac Pi input, switch and draft persistence", flush=True)
-        print(("PASS" if self.clipboard else "NOT RUN") + " system clipboard (shell, Codex, Pi)")
+        print(("PASS" if self.clipboard else "NOT RUN") + " Mac GUI clipboard (shell, Codex, Pi)")
 
 
 def build(folder, binding):
@@ -498,11 +534,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="herdr-build-") as build_root:
         tui, gui = build(Path(build_root), args.binding)
         with tempfile.TemporaryDirectory(prefix="herdr-agents-", dir="/tmp") as home:
-            fixture = Fixture(Path(home))
+            fixture = Fixture(Path(home), disposable_desktop=args.disposable_desktop)
             try:
                 fixture.start()
                 Tui(fixture, tui).check()
-                Mac(fixture, gui, args.disposable_desktop).check()
+                Mac(fixture, gui).check()
             finally:
                 fixture.stop()
 
