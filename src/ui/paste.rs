@@ -35,7 +35,7 @@ pub(super) fn finder_file(state: WindowState, bytes: &[u8]) -> bool {
     else {
         return false;
     };
-    if !state.attached.get_untracked() || state.observing.get_untracked() {
+    if !state.attached.get_untracked() {
         return false;
     }
     let Some(image) = macos::copied_file(path) else {
@@ -86,7 +86,7 @@ async fn read(ctrl_v: bool) -> Result<Item, String> {
 }
 
 fn paste(state: WindowState, ctrl_v: bool) {
-    if !state.attached.get_untracked() || state.observing.get_untracked() {
+    if !state.attached.get_untracked() {
         return;
     }
     let generation = state.generation.get_untracked();
@@ -146,7 +146,7 @@ fn image_name(bytes: &[u8]) -> Result<&'static str, String> {
 
 #[cfg(target_os = "macos")]
 pub(super) fn drop_files(state: WindowState, event: &nsh_core::element::FileDropEvent) {
-    if !state.attached.get_untracked() || state.observing.get_untracked() {
+    if !state.attached.get_untracked() {
         return;
     }
     let paths = event
@@ -182,7 +182,7 @@ fn files_for_terminal(state: WindowState, files: Vec<std::path::PathBuf>) {
     let Some(target) = state.selected.get_untracked() else {
         return;
     };
-    if files.is_empty() || !state.attached.get_untracked() || state.observing.get_untracked() {
+    if files.is_empty() || !state.attached.get_untracked() {
         return;
     }
     let paths = match quoted_paths(&files) {
@@ -266,7 +266,7 @@ fn upload(state: WindowState, read: impl FnOnce() -> Result<Vec<u8>, String> + S
 }
 
 fn transfer(state: WindowState, sources: Vec<Source>, notice: String) {
-    if !state.attached.get_untracked() || state.observing.get_untracked() {
+    if !state.attached.get_untracked() {
         return;
     }
     let Some(target) = state.selected.get_untracked() else {

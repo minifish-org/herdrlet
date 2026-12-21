@@ -10,7 +10,7 @@ use nsh_core::{
 };
 use nsh_ghostty::{FONT_SIZE, GhosttyTerminal, GhosttyTerminalApi};
 
-use super::{AttachMode, TerminalTarget, WindowState, colors, settings, terminal_choices};
+use super::{TerminalTarget, WindowState, colors, settings, terminal_choices};
 
 pub(super) fn enabled() -> bool {
     cfg!(target_os = "macos") && !settings().frontend.is_tui()
@@ -97,10 +97,7 @@ pub(super) fn copy(state: WindowState) {
         let selection = api.selection_text();
         if !selection.is_empty() {
             drop(set_clipboard_text(selection));
-        } else if enabled()
-            && state.terminal_focused.get_untracked()
-            && !state.observing.get_untracked()
-        {
+        } else if enabled() && state.terminal_focused.get_untracked() {
             // An application can own the selection. Let Ghostty encode the
             // actual Command shortcut. Ctrl+C could interrupt the program.
             api.send_key(
@@ -130,9 +127,7 @@ fn close_find(state: WindowState) {
     if let Some(api) = attached_terminal(state) {
         api.search("");
     }
-    let transfer = !state.observing.get_untracked()
-        && state.find.focused.get_untracked()
-        && !state.terminal_focused.get_untracked();
+    let transfer = state.find.focused.get_untracked() && !state.terminal_focused.get_untracked();
     state.find.reset();
     // NSH posts the sink's focus event on the next turn. Treat the handoff
     // as continuous, including the interval after Escape closes the field.
@@ -182,11 +177,7 @@ fn switch(state: WindowState, index: Option<usize>, backwards: bool) {
         }
     });
     if let Some(target) = targets.get(next) {
-        if state.observing.get_untracked() {
-            state.choose(target.clone(), AttachMode::Observe);
-        } else {
-            state.attach(target.clone());
-        }
+        state.attach(target.clone());
     }
 }
 
@@ -364,7 +355,7 @@ pub(super) fn open_menu(state: WindowState, generation: u64, has_selection: bool
         };
         popup_menu(vec![
             item("Copy", Action::Copy).disabled(!has_selection),
-            item("Paste", Action::Paste).disabled(state.observing.get_untracked()),
+            item("Paste", Action::Paste),
             item("Select All", Action::SelectAll),
             MenuItem::separator(),
             item("Find…", Action::Find),

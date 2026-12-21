@@ -57,23 +57,29 @@ async fn next(a: &mut Attachment) -> ViewerEvent {
     }
 }
 
-async fn paint(a: &mut Attachment, expected: Grid) {
-    loop {
-        match next(a).await {
-            ViewerEvent::Grid(size) => {
-                assert_eq!(size, expected);
-                assert!(matches!(next(a).await, ViewerEvent::Output(_)));
-                break;
-            }
-            ViewerEvent::Output(_) => {}
-            _ => panic!("expected a replacement paint"),
+async fn first_paint(a: &mut Attachment, expected: Grid) {
+    assert!(matches!(next(a).await, ViewerEvent::Attached(size) if size == expected));
+    assert!(matches!(next(a).await, ViewerEvent::Output(_)));
+}
+
+async fn expect_output(a: &mut Attachment, marker: &[u8]) {
+    let mut output = Vec::new();
+    timeout(Duration::from_secs(5), async {
+        while !output.windows(marker.len()).any(|w| w == marker) {
+            let ViewerEvent::Output(bytes) = next(a).await else {
+                panic!("expected output on the same stream");
+            };
+            a.send(ViewerCommand::Consumed(bytes.len() as u32)).unwrap();
+            output.extend_from_slice(&bytes);
         }
-    }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 #[ignore = "requires the hc executable, starts its own disposable Core"]
-async fn observe_resize_resume_and_share_labels() {
+async fn interactive_resume_resize_and_shared_labels() {
     let host = Sandbox::start();
     let endpoint = Endpoint::Local(host.0.join("hc.sock"));
     let (_, features, t, _) = open::<Terminal>(
@@ -125,16 +131,11 @@ async fn observe_resize_resume_and_share_labels() {
         identity: stale,
         terminal: t.address.clone(),
         grid: small,
-        mode: AttachMode::Resume,
+        resumed: true,
         display,
         history: 0,
     };
-    assert!(
-        invalid
-            .connect(&endpoint, AttachMode::Resume)
-            .await
-            .is_err()
-    );
+    assert!(invalid.connect(&endpoint).await.is_err());
     let (unchanged, _) = request::<Terminal>(
         &mut lookup,
         2,
@@ -146,7 +147,7 @@ async fn observe_resize_resume_and_share_labels() {
     assert_ne!(t.grid(), small);
     assert_eq!(unchanged.grid(), t.grid());
 
-    let attach = |grid, mode| {
+    let attach = |grid, resumed| {
         Attachment::start(
             &Handle::current(),
             endpoint.clone(),
@@ -154,47 +155,61 @@ async fn observe_resize_resume_and_share_labels() {
                 identity: identity.clone(),
                 terminal: t.address.clone(),
                 grid,
-                mode,
+                resumed,
                 display,
                 history: 30,
             },
         )
     };
-    let mut owner = attach(large, AttachMode::Control);
-    assert!(matches!(
-        next(&mut owner).await,
-        ViewerEvent::Attached { observing: false }
-    ));
-    assert!(matches!(next(&mut owner).await, ViewerEvent::Output(_)));
-    let mut observer = attach(small, AttachMode::Observe);
-    assert!(matches!(
-        next(&mut observer).await,
-        ViewerEvent::Attached { observing: true }
-    ));
-    paint(&mut observer, large).await;
-    for cmd in [
-        ViewerCommand::Input(b"do-not-send".to_vec()),
-        ViewerCommand::Automatic(vec![27]),
-        ViewerCommand::Resize(small),
-        ViewerCommand::Focus(true),
-        ViewerCommand::Facts(display),
-    ] {
-        observer.send(cmd).unwrap();
-    }
-    assert!(
-        timeout(Duration::from_millis(150), owner.events.recv())
-            .await
-            .is_err()
-    );
-    let mut other = attach(small, AttachMode::Resume);
-    assert!(matches!(
-        next(&mut other).await,
-        ViewerEvent::Attached { observing: true }
-    ));
-    paint(&mut other, large).await;
-    owner.send(ViewerCommand::Resize(small)).unwrap();
-    paint(&mut observer, small).await;
-    paint(&mut other, small).await;
+    let mut first = attach(large, false);
+    first_paint(&mut first, large).await;
+    let mut resumed = attach(small, true);
+    first_paint(&mut resumed, large).await;
+
+    // Returning the widget to its own size after replay must not count as a
+    // user resize. An automatic reply is an ordered barrier on this stream.
+    resumed.send(ViewerCommand::Resize(small)).unwrap();
+    resumed
+        .send(ViewerCommand::Automatic(b"automatic\n".to_vec()))
+        .unwrap();
+    expect_output(&mut first, b"automatic").await;
+    let (before_input, _) = request::<Terminal>(
+        &mut lookup,
+        3,
+        "terminal.get",
+        json!({"terminal": t.address}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(before_input.grid(), large);
+
+    // The first keystroke on the resumed stream reaches the same program.
+    resumed
+        .send(ViewerCommand::Input(b"direct-input\n".to_vec()))
+        .unwrap();
+    expect_output(&mut first, b"direct-input").await;
+    expect_output(&mut resumed, b"direct-input").await;
+    let (after_input, _) = request::<Terminal>(
+        &mut lookup,
+        4,
+        "terminal.get",
+        json!({"terminal": t.address}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(after_input.grid(), small);
+    assert_eq!(after_input.identity(&features.core_id), identity);
+
+    // The original client can still type and resize too.
+    first
+        .send(ViewerCommand::Input(b"still-here\n".to_vec()))
+        .unwrap();
+    expect_output(&mut resumed, b"still-here").await;
+    first.send(ViewerCommand::Resize(small)).unwrap();
+    first
+        .send(ViewerCommand::Automatic(b"resized\n".to_vec()))
+        .unwrap();
+    expect_output(&mut resumed, b"resized").await;
     let mut catalog = Catalog::start(&Handle::current(), endpoint.clone());
     timeout(Duration::from_secs(4), catalog.listing.changed())
         .await
@@ -219,10 +234,11 @@ async fn observe_resize_resume_and_share_labels() {
     assert!(updated.pinned());
     assert_eq!(updated.seen(), Some(0));
     assert_eq!(updated.labels["fixture"], "kept");
-    drop((owner, observer, other));
-    let mut resumed = attach(small, AttachMode::Resume);
-    assert!(matches!(
-        next(&mut resumed).await,
-        ViewerEvent::Attached { observing: false }
-    ));
+    drop((first, resumed));
+    let mut reopened = attach(small, true);
+    first_paint(&mut reopened, small).await;
+    reopened
+        .send(ViewerCommand::Input(b"reopened\n".to_vec()))
+        .unwrap();
+    expect_output(&mut reopened, b"reopened").await;
 }

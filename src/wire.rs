@@ -320,7 +320,7 @@ impl Connection {
             "params": {
                 "generation": 1,
                 "framed": true,
-                "features": ["automatic_input", "resize_notifications"],
+                "features": ["automatic_input"],
             },
         });
         self.writer
@@ -360,7 +360,6 @@ impl Connection {
             core_id: result["core"]["id"].as_str().unwrap_or_default().into(),
             logout_stops_programs: result["keeps_running_after_logout"].as_bool() == Some(false),
             automatic_input: supports("automatic_input"),
-            resize_notifications: supports("resize_notifications"),
         })
     }
 
@@ -425,7 +424,6 @@ impl Drop for SshDiagnostics {
 pub struct Features {
     pub core_id: String,
     pub logout_stops_programs: bool,
-    pub resize_notifications: bool,
     pub automatic_input: bool,
 }
 
@@ -492,7 +490,7 @@ mod tests {
         ] {
             let mut result = json!({
                 "generation":1, "framed":true, "core":{"id":"fixture"},
-                "features":["automatic_input", "resize_notifications"]
+                "features":["automatic_input"]
             });
             if let Some(value) = &linger {
                 result["keeps_running_after_logout"] = value.clone();
@@ -508,7 +506,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(hello.core_id, "fixture");
-            assert!(hello.automatic_input && hello.resize_notifications);
+            assert!(hello.automatic_input);
             assert_eq!(hello.logout_stops_programs, linger == Some(json!(false)));
         }
     }

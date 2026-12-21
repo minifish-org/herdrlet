@@ -119,11 +119,7 @@ fn open(state: WindowState, id: &str) {
     else {
         return;
     };
-    if state.selected.get_untracked().as_ref() == Some(&target) && state.attached.get_untracked() {
-        state.attach(target);
-    } else {
-        state.choose(target, AttachMode::Observe);
-    }
+    state.attach(target);
 }
 
 fn mac_notifications(state: WindowState) {

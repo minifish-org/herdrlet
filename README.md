@@ -70,11 +70,9 @@ cargo run --locked -- --ssh my-ssh-alias
 
 Click **+** beside a machine’s name to start a shell in that machine’s home directory. The new-terminal shortcut uses the open terminal’s machine and its last reported working directory. If the directory is missing or inaccessible, the shell starts in that machine’s home directory. With no terminal open, the shortcut uses the last selected machine. Herdrlet prefers zsh and uses the host’s usual shell if zsh is unavailable.
 
-Choose a terminal in the sidebar to attach at the pane’s size. Switching terminals or closing the client only detaches the view. Core owns the running program.
+Choose a terminal in the sidebar and start typing. If you open the same terminal on several devices, each can send input. Core uses the size of the most recently active client. Switching terminals or closing the client only detaches the view. Core owns the running program.
 
-To check on a program without changing its layout on another device, right-click its row on Mac or long-press it on iPhone or iPad and choose **View Only**. You can scroll and select the output. **Take Control** enables typing and resizes the terminal to your pane. View Only requires Core’s resize notifications.
-
-On Mac, a normal relaunch opens the last matching terminal in View Only. An explicit `--socket` or `--ssh` skips this step. The Mac app also remembers sidebar width and visibility, terminal font size and Option preferences.
+On Mac, a normal relaunch opens the last matching terminal, ready for input. An explicit `--socket` or `--ssh` skips this step. The Mac app also remembers sidebar width and visibility, terminal font size and Option preferences.
 
 In the Mac GUI, drag over text and press ⌘C to copy. This works in the shell and in Codex output and drafts. Press ⌘V to paste. When a program handles the mouse, hold Shift while dragging to select directly in the terminal. Shift-click extends a terminal selection. Drag past the top or bottom to scroll. ⌘-click opens an HTTP or HTTPS link, including live OSC 8 links.
 
@@ -101,9 +99,9 @@ At widths below 408 points the sidebar hides automatically. Click the sidebar ic
 
 The sidebar follows the current folder. In a folder called `herdrlet`, a shell shows `herdrlet`, Pi shows `π herdrlet` and Codex shows `>_ herdrlet`. A second Pi in the same folder shows `π herdrlet 2`. Status and elapsed time appear separately. Right-click a row or long-press it on mobile to **Pin** or **Unpin** within that machine.
 
-**Done** marks a completed turn you haven’t seen. Opening its output in the foreground, including an explicit View Only visit, updates the shared read marker. Restoring a window at startup leaves the marker alone.
+**Done** marks a completed turn you haven’t seen. Opening its output in the foreground updates the shared read marker. Restoring a window at startup leaves the marker alone.
 
-After a temporary disconnect, Herdrlet checks that the same Core and process are still available and retries with increasing delays. If another device has taken over at a different size, the restored view follows its grid in View Only. **Reconnect** lets you retry a failed connection. Herdrlet warns when an SSH host reports that programs will stop at the last logout.
+After a temporary disconnect, Herdrlet checks that the same Core and process are still available and retries with increasing delays. You can type as soon as the terminal reconnects, even when another device is using a different window size. **Reconnect** lets you retry a failed connection. Herdrlet warns when an SSH host reports that programs will stop at the last logout.
 
 ### Agent alerts
 
@@ -113,7 +111,7 @@ Herdrlet alerts you when an agent reports completion, asks for help or reports a
 - **TUI** — The outer terminal receives a bell (BEL) and controls how it sounds. The sidebar shows the agent's status.
 - **iPhone and iPad** — A brief banner appears while the app is active. There are no push notifications.
 
-Click a Mac notification or tap a banner to open another terminal in **View Only**. Alerts show the host, the Core terminal name or number, and the event. Folder names, automatic titles, commands and output stay out of notifications.
+Click a Mac notification or tap a banner to open the corresponding terminal and reply directly. Alerts show the host, the Core terminal name or number, and the event. Folder names, automatic titles, commands and output stay out of notifications.
 
 ### Drop or paste Finder files
 

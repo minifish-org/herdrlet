@@ -31,8 +31,6 @@ impl Retry {
             "does not support",
             "select it again",
             "select the terminal again",
-            "read-only",
-            "observer",
             "not found",
             "no such terminal",
         ]
@@ -79,8 +77,7 @@ impl WindowState {
         self.notice.set("Reconnecting…".into());
     }
 
-    // After a cold start, only peek. A saved selection must never resize a
-    // terminal on another device or mark a turn seen just because the app opened.
+    // Recheck a saved selection just like a dropped connection.
     pub(super) fn restore_initial(self) -> bool {
         let Some(target) = self.initial_target.get() else {
             return false;
@@ -105,8 +102,8 @@ impl WindowState {
             return false;
         }
         self.initial_target.replace(None);
-        if self.available(&target) && self.can_observe(&target.host) {
-            self.start_attachment(target, AttachMode::Observe, true);
+        if self.available(&target) {
+            self.start_attachment(target, true);
             return true;
         }
         false
@@ -134,12 +131,7 @@ impl WindowState {
             self.detach("The terminal ended or changed. Select a terminal to continue.");
             return true;
         }
-        let mode = if self.observing.get_untracked() {
-            AttachMode::Observe
-        } else {
-            AttachMode::Resume
-        };
-        self.start_attachment(target, mode, true);
+        self.start_attachment(target, true);
         true
     }
 }

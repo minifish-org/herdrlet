@@ -173,7 +173,6 @@ impl Status {
 pub struct Listing {
     pub core_id: String,
     pub logout_stops_programs: bool,
-    pub resize_notifications: bool,
     pub terminals: BTreeMap<String, Terminal>,
     pub connected: bool,
     pub notice: Option<String>,
@@ -556,7 +555,6 @@ async fn catalog_loop(
     let mut listing = Listing {
         core_id: features.core_id,
         logout_stops_programs: features.logout_stops_programs,
-        resize_notifications: features.resize_notifications,
         connected: true,
         ..Listing::default()
     };
@@ -647,18 +645,6 @@ pub struct Grid {
 }
 
 impl Grid {
-    fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let &[a, b, c, d] = bytes else {
-            return Err("Invalid observer grid".into());
-        };
-        let cols = u16::from_le_bytes([a, b]);
-        let rows = u16::from_le_bytes([c, d]);
-        if cols == 0 || rows == 0 {
-            return Err("Empty observer grid".into());
-        }
-        Ok(Self { cols, rows })
-    }
-
     fn encode(self) -> [u8; 4] {
         let [c0, c1] = self.cols.to_le_bytes();
         let [r0, r1] = self.rows.to_le_bytes();
@@ -693,25 +679,17 @@ pub enum ViewerCommand {
     Consumed(u32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AttachMode {
-    Control,
-    Observe,
-    Resume,
-}
-
 pub struct AttachRequest {
     pub terminal: String,
     pub identity: Identity,
     pub grid: Grid,
     pub display: Display,
     pub history: usize,
-    pub mode: AttachMode,
+    pub resumed: bool,
 }
 
 pub enum ViewerEvent {
-    Attached { observing: bool },
-    Grid(Grid),
+    Attached(Grid),
     Output(Vec<u8>),
     Ended(String),
     Closed(String),
@@ -757,46 +735,28 @@ struct Attached {
     terminal: Terminal,
     #[serde(default)]
     automatic_input: bool,
-    #[serde(default)]
-    resize_notifications: bool,
 }
 
 impl AttachRequest {
-    async fn connect(
-        &self,
-        endpoint: &Endpoint,
-        mode: AttachMode,
-    ) -> Result<(Connection, Attached, bool), String> {
+    async fn connect(&self, endpoint: &Endpoint) -> Result<(Connection, Attached, bool), String> {
         let mut connection = endpoint.connect().await?;
         let features = connection.negotiate().await?;
         if features.core_id != self.identity.core_id {
             return Err("Herdr Core changed. Select the terminal again.".into());
         }
-        if mode == AttachMode::Resume {
+        if self.resumed {
             verify_terminal(&mut connection, &self.terminal, &self.identity).await?;
         }
-        let observing = mode == AttachMode::Observe;
-        if observing && !features.resize_notifications {
-            return Err("Read-only viewing requires Core resize notifications".into());
-        }
-        let mut params = json!({
+        let params = json!({
             "terminal": self.terminal,
             "cols": self.grid.cols,
             "rows": self.grid.rows,
             "history": self.history,
-            "observe": observing,
+            "display": self.display.json(),
+            "resumed": self.resumed,
         });
-        if observing {
-            params["resize_notifications"] = json!(true);
-        } else {
-            params["display"] = self.display.json();
-            params["resumed"] = json!(mode == AttachMode::Resume);
-        }
         let (attached, _) =
             request::<Attached>(&mut connection, 2, "terminal.attach", params).await?;
-        if observing && !attached.resize_notifications {
-            return Err("The connection cannot follow read-only grid changes".into());
-        }
         if attached.terminal.address != self.terminal
             || attached.terminal.identity(&features.core_id) != self.identity
             || !attached.terminal.available()
@@ -814,30 +774,21 @@ async fn attach_loop(
     events: &mpsc::Sender<ViewerEvent>,
     mut requested: mpsc::Receiver<ViewerCommand>,
 ) -> Result<(), String> {
-    let mut mode = request.mode;
-    let (mut connection, attached, use_automatic_input) = loop {
-        let result = tokio::select! {
-            result = request.connect(endpoint, mode) => result?,
-            () = events.closed() => return Ok(()),
-        };
-        // A different active viewer kept its grid. Resume without taking it
-        // back or decoding the other viewer's paint at our dimensions.
-        if mode == AttachMode::Resume && result.1.terminal.grid() != request.grid {
-            mode = AttachMode::Observe;
-            continue;
-        }
-        break result;
+    let (mut connection, attached, use_automatic_input) = tokio::select! {
+        result = request.connect(endpoint) => result?,
+        () = events.closed() => return Ok(()),
     };
-    let observing = mode == AttachMode::Observe;
-    if events
-        .send(ViewerEvent::Attached { observing })
-        .await
-        .is_err()
-    {
+    // A resumed stream can start at another active client's dimensions.
+    // Decode its first paint at that size, keeping the same interactive stream.
+    let grid = attached.terminal.grid();
+    if grid.cols == 0 || grid.rows == 0 {
+        return Err("Invalid terminal size".into());
+    }
+    if events.send(ViewerEvent::Attached(grid)).await.is_err() {
         return Ok(());
     }
     let channel = attached.channel;
-    let mut have_grid = !observing;
+    let mut last_size = request.grid;
     'stream: loop {
         let frame = {
             let incoming = read_frame(&mut connection.reader);
@@ -855,9 +806,6 @@ async fn attach_loop(
                     ViewerCommand::Consumed(bytes) => {
                         credit(&mut connection.writer, channel, bytes).await?
                     }
-                    // Even automatic replies and focus would count as activity
-                    // on a legacy path. Observer streams only return credit.
-                    _ if observing => continue,
                     ViewerCommand::Focus(focused) => {
                         send(&mut connection.writer, channel, FOCUS, &[u8::from(focused)]).await?
                     }
@@ -866,6 +814,11 @@ async fn attach_loop(
                         send(&mut connection.writer, channel, FACTS, facts.as_bytes()).await?
                     }
                     ViewerCommand::Resize(size) => {
+                        // Restoring the pane after the initial paint isn't user activity.
+                        if size == last_size {
+                            continue;
+                        }
+                        last_size = size;
                         send(&mut connection.writer, channel, RESIZE, &size.encode()).await?
                     }
                     ViewerCommand::Input(bytes) => {
@@ -894,11 +847,6 @@ async fn attach_loop(
             continue;
         }
         let event = match frame.kind {
-            RESIZE if observing => {
-                have_grid = true;
-                ViewerEvent::Grid(Grid::decode(&frame.payload)?)
-            }
-            DATA if !have_grid => return Err("Observer paint arrived before its grid".into()),
             DATA => ViewerEvent::Output(frame.payload),
             CLOSE => {
                 let _ = events
@@ -1062,20 +1010,15 @@ mod tests {
     }
 
     #[test]
-    fn observer_grids_must_be_complete_and_nonempty() {
-        let grid = Grid {
-            cols: 315,
-            rows: 23,
-        };
-        assert_eq!(Grid::decode(&grid.encode()).unwrap(), grid);
-        for bytes in [
-            &[2, 0, 0][..],
-            &[0, 0, 1, 0],
-            &[1, 0, 0, 0],
-            &[1, 0, 1, 0, 1],
-        ] {
-            assert!(Grid::decode(bytes).is_err());
-        }
+    fn resize_encodes_columns_then_rows_in_little_endian() {
+        assert_eq!(
+            Grid {
+                cols: 315,
+                rows: 23
+            }
+            .encode(),
+            [59, 1, 23, 0]
+        );
     }
 
     #[test]

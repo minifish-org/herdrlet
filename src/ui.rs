@@ -37,8 +37,8 @@ use self::{connection::ConnectionSetup, palette as colors, sidebar::terminal_sid
 use crate::{
     Frontend,
     core::{
-        AttachMode, AttachRequest, Attachment, Display, Grid, Label, Listing, Terminal,
-        ViewerCommand, ViewerEvent, start_shell,
+        AttachRequest, Attachment, Display, Grid, Label, Listing, Terminal, ViewerCommand,
+        ViewerEvent, start_shell,
     },
     hosts::{DesktopPreferences, Host, TerminalTarget},
     wire::Endpoint,
@@ -115,7 +115,8 @@ struct Viewer {
     grid_wait: Option<(Grid, Instant)>,
     restoring: bool,
     painted: bool,
-    passive: bool,
+    // Ignore automatic focus/read receipts on restore. Input is always live.
+    awaiting_activity: bool,
     display: Display,
     focused: bool,
 }
@@ -154,7 +155,6 @@ struct WindowState {
     cell: Memo<CellMetrics>,
     scrollbar_cols: f32,
     attached: Signal<bool>,
-    observing: Signal<bool>,
     seen_turn: Stored<Option<u64>>,
     recovery: Stored<recovery::Retry>,
     now_ms: Signal<u64>,
@@ -173,43 +173,30 @@ impl WindowState {
         })
     }
 
-    fn can_observe(self, host: &Host) -> bool {
-        self.setup.machine(host).is_some_and(|machine| {
-            machine
-                .listing
-                .with_untracked(|list| list.resize_notifications)
-        })
+    fn note_activity(self) {
+        self.viewer.with(|viewer| {
+            if let Some(viewer) = viewer {
+                viewer.awaiting_activity = false;
+            }
+        });
     }
 
     fn attach(self, target: TerminalTarget) {
         if self.selected.get_untracked().as_ref() == Some(&target) && self.attached.get_untracked()
         {
             self.narrow_sidebar_open.set(false);
-            self.viewer.with(|viewer| {
-                if let Some(viewer) = viewer {
-                    viewer.passive = false;
-                }
-            });
+            self.note_activity();
             self.focus_terminal();
             return;
         }
-        self.choose(target, AttachMode::Control);
-    }
-
-    fn choose(self, target: TerminalTarget, mode: AttachMode) {
         if !self.available(&target) {
             self.notice.set("Select an available terminal".into());
             return;
         }
-        if mode == AttachMode::Observe && !self.can_observe(&target.host) {
-            self.notice
-                .set("View Only requires Core resize notifications".into());
-            return;
-        }
-        self.start_attachment(target, mode, false);
+        self.start_attachment(target, false);
     }
 
-    fn start_attachment(self, target: TerminalTarget, mode: AttachMode, restoring: bool) {
+    fn start_attachment(self, target: TerminalTarget, restoring: bool) {
         let Some(endpoint) = self
             .setup
             .machine(&target.host)
@@ -231,10 +218,6 @@ impl WindowState {
                 hosts.remove(&target.host);
             });
         }
-        if mode == AttachMode::Observe && settings().frontend.is_mobile() {
-            dismiss_keyboard();
-        }
-        self.observing.set(mode == AttachMode::Observe);
         self.selected.set(Some(target.clone()));
         // The widget debounces layout resizes. Hold the attach grid until
         // the first paint is decoded at the requested geometry.
@@ -250,12 +233,12 @@ impl WindowState {
             } else {
                 200
             },
-            mode,
+            resumed: restoring,
         };
         self.viewer.replace(Some(Viewer {
             display,
             focused: false,
-            passive: restoring,
+            awaiting_activity: restoring,
             restoring,
             painted: false,
             upload: None,
@@ -314,7 +297,6 @@ impl WindowState {
 
     fn detach(self, notice: &str) {
         self.recovery.replace(recovery::Retry::default());
-        self.observing.set(false);
         self.seen_turn.replace(None);
         self.find.reset();
         self.terminal_focused.set(false);
@@ -329,12 +311,16 @@ impl WindowState {
     }
 
     fn command(self, command: ViewerCommand) {
-        if !self.attached.get_untracked() || self.observing.get_untracked() {
+        if !self.attached.get_untracked() {
             return;
         }
-        let error = self
-            .viewer
-            .with(|viewer| viewer.as_ref()?.attachment.send(command).err());
+        let error = self.viewer.with(|viewer| {
+            let viewer = viewer.as_mut()?;
+            if matches!(command, ViewerCommand::Input(_)) {
+                viewer.awaiting_activity = false;
+            }
+            viewer.attachment.send(command).err()
+        });
         if let Some(error) = error {
             self.detach(&error);
         }
@@ -426,7 +412,6 @@ impl WindowState {
                         host,
                         address: terminal.address,
                     },
-                    AttachMode::Control,
                     false,
                 );
                 return true;
@@ -465,8 +450,8 @@ impl WindowState {
                 if actual_grid != grid {
                     return if Instant::now() >= deadline {
                         Err(format!(
-                            "Could not match the {}×{} terminal grid",
-                            grid.cols, grid.rows
+                            "Expected {}×{} terminal grid, got {}×{}",
+                            grid.cols, grid.rows, actual_grid.cols, actual_grid.rows
                         ))
                     } else {
                         Ok(())
@@ -476,17 +461,13 @@ impl WindowState {
             }
             // Automatic recovery keeps the same viewing interval. A second
             // client can mark this turn unread until we actually look again.
-            if viewer.painted && !viewer.passive {
+            if viewer.painted && !viewer.awaiting_activity {
                 self.mark_visible();
             }
             let mut consumed = 0;
             for _ in 0..8 {
                 match viewer.attachment.events.try_recv() {
-                    Ok(ViewerEvent::Attached { observing }) => {
-                        self.observing.set(observing);
-                        if observing && self.seen_turn.get().is_some() {
-                            viewer.passive = false;
-                        }
+                    Ok(ViewerEvent::Attached(grid)) => {
                         if !viewer.restoring
                             && let Some(target) = self.selected.get_untracked()
                         {
@@ -494,17 +475,14 @@ impl WindowState {
                         }
                         self.attached.set(true);
                         self.notice.set(String::new());
-                        if !observing
-                            && (!viewer.restoring || !settings().frontend.is_mobile())
+                        if (!viewer.restoring || !settings().frontend.is_mobile())
                             && !self.setup.editing_ssh.get_untracked()
                             && !self.narrow_sidebar_open.get_untracked()
                         {
                             api.focus();
                         }
-                    }
-                    Ok(ViewerEvent::Grid(grid)) => {
-                        self.screen_grid.set(Some(grid));
                         if grid != actual_grid {
+                            self.screen_grid.set(Some(grid));
                             viewer.grid_wait = Some((grid, Instant::now() + GRID_TIMEOUT));
                             break;
                         }
@@ -529,7 +507,7 @@ impl WindowState {
                     }
                 }
             }
-            if self.attached.get_untracked() && !self.observing.get_untracked() {
+            if self.attached.get_untracked() {
                 let display = self.display.get_untracked();
                 if display != viewer.display {
                     viewer.attachment.send(ViewerCommand::Facts(display))?;
@@ -537,17 +515,18 @@ impl WindowState {
                 }
                 let focused = self.view_focused();
                 if focused != viewer.focused {
-                    if !viewer.passive {
+                    if !viewer.awaiting_activity {
                         viewer.attachment.send(ViewerCommand::Focus(focused))?;
                     }
-                    viewer.passive = false;
+                    // Automatic focus on relaunch must not mark a turn seen.
+                    if !focused || self.seen_turn.get().is_some() {
+                        viewer.awaiting_activity = false;
+                    }
                     viewer.focused = focused;
                 }
             }
             if consumed > 0 {
-                if !self.observing.get_untracked() {
-                    self.screen_grid.set(None);
-                }
+                self.screen_grid.set(None);
                 viewer.attachment.send(ViewerCommand::Consumed(consumed))?;
             }
             Ok(())
@@ -593,8 +572,7 @@ impl WindowState {
         self.foreground.get_untracked()
             && !self.setup.editing_ssh.get_untracked()
             && !self.narrow_sidebar_open.get_untracked()
-            && (self.observing.get_untracked()
-                || self.terminal_focused.get_untracked()
+            && (self.terminal_focused.get_untracked()
                 || self.terminal_pressed.get()
                 || self.find.focused.get_untracked()
                 || self.find.focus_pending.get_untracked()
@@ -604,7 +582,6 @@ impl WindowState {
 
     fn focus_terminal(self) {
         if !self.setup.editing_ssh.get_untracked()
-            && !self.observing.get_untracked()
             && self.attached.get_untracked()
             && (!settings().frontend.is_mobile() || !self.narrow_sidebar_open.get_untracked())
             && let Some(api) = self.terminal_handle()
@@ -702,7 +679,6 @@ fn ClientWindow() -> impl IntoElement {
         option_as_alt: signal(prefs.option_as_alt),
         scrollbar_cols,
         attached: signal(false),
-        observing: signal(false),
         seen_turn: stored(None),
         recovery: stored(recovery::Retry::default()),
         now_ms: signal(activity::now_ms()),
@@ -1028,6 +1004,9 @@ fn terminal_panel(
                         // Find to the terminal. Keep the initial mouse-down.
                         .on_touch(move |event: &nsh_core::TouchEvent| {
                             use nsh_core::TouchPhase;
+                            if event.phase == TouchPhase::Start {
+                                state.note_activity();
+                            }
                             if event.phase != TouchPhase::Move {
                                 state
                                     .terminal_pressed
@@ -1050,19 +1029,27 @@ fn terminal_panel(
                 .child(when(
                     move || state.selected.with(Option::is_some),
                     move || {
-                        scroll().horizontal().h_full().min_w(px(0.0)).child(
-                            scroll()
-                                // Let the terminal receive taps that dismiss its selection.
-                                .when(cfg!(target_os = "ios"), |s| {
-                                    s.keyboard_taps(KeyboardTaps::Handled)
-                                })
-                                .w(move || pane_size(state, true))
-                                .h(move || {
-                                    px(state.cell.get().height
-                                        * (f32::from(state.measured_viewport().rows) + 0.1))
-                                })
-                                .child(dynamic(move || terminal_view(state, input_blocked))),
-                        )
+                        // Only the terminal's own scrollbar should reserve cells.
+                        // A larger replay grid can overflow on either axis.
+                        scroll()
+                            .horizontal()
+                            .scrollbar(false)
+                            .h_full()
+                            .min_w(px(0.0))
+                            .child(
+                                scroll()
+                                    .scrollbar(false)
+                                    // Let the terminal receive taps that dismiss its selection.
+                                    .when(cfg!(target_os = "ios"), |s| {
+                                        s.keyboard_taps(KeyboardTaps::Handled)
+                                    })
+                                    .w(move || pane_size(state, true))
+                                    .h(move || {
+                                        px(state.cell.get().height
+                                            * (f32::from(state.measured_viewport().rows) + 0.1))
+                                    })
+                                    .child(dynamic(move || terminal_view(state, input_blocked))),
+                            )
                     },
                 ))
                 .child(when(
@@ -1116,9 +1103,6 @@ fn terminal_panel(
                     move || {
                         text(move || {
                             let notice = state.notice.get();
-                            if notice.is_empty() && state.observing.get() {
-                                return "View only".to_string();
-                            }
                             if notice.is_empty()
                                 && !sidebar_open.get()
                                 && let Some(target) = state.selected.get()
@@ -1134,24 +1118,6 @@ fn terminal_panel(
                         .text_color(colors::SECONDARY)
                     },
                 ))
-                .child(when(
-                    move || state.observing.get() && state.attached.get() && !find_open(),
-                    move || {
-                        sidebar::sidebar_button(
-                            text("Take Control")
-                                .text_size(px(12.))
-                                .text_color(colors::TEXT),
-                            "Take Control",
-                            move || {
-                                if let Some(target) = state.selected.get_untracked() {
-                                    state.choose(target, AttachMode::Control);
-                                }
-                            },
-                        )
-                        .bg(colors::CONTROL)
-                        .flex_shrink_0()
-                    },
-                ))
                 .when(tui, |footer| {
                     footer.child(
                         text("F10 Exit")
@@ -1163,10 +1129,11 @@ fn terminal_panel(
                 }),
         )
         .child(when(
+            // Keep the key row in the measured viewport during reconnect.
+            // Reinserting it after attach would send a spurious resize to Core.
             move || {
                 settings().frontend.is_mobile()
-                    && state.attached.get()
-                    && !state.observing.get()
+                    && state.selected.with(Option::is_some)
                     && !input_blocked.get()
             },
             move || {
@@ -1209,7 +1176,7 @@ fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
         });
     }
     let on_data = move |bytes: &[u8], automatic: bool| {
-        if state.generation.get_untracked() != generation || state.observing.get_untracked() {
+        if state.generation.get_untracked() != generation {
             return;
         }
         if !automatic
@@ -1243,7 +1210,10 @@ fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
                 rows: rows as u16,
             };
             state.terminal_grid.replace(Some((generation, grid)));
-            state.command(ViewerCommand::Resize(grid));
+            // The first paint may need a temporary grid different from our pane.
+            if state.screen_grid.get_untracked().is_none() {
+                state.command(ViewerCommand::Resize(grid));
+            }
         }
     };
     ghostty_terminal()
@@ -1263,7 +1233,6 @@ fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
         .external_reports(true)
         // A remote program may retain RGB text from a different appearance.
         .minimum_contrast(4.5)
-        .read_only(move || state.observing.get())
         .on_open_link(move |uri: &SharedString| {
             if terminal_tools::enabled()
                 && state.generation.get_untracked() == generation
@@ -1301,10 +1270,7 @@ fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
             }
         })
         .on_clipboard_write(move |text: &SharedString| {
-            if state.generation.get_untracked() == generation
-                && state.attached.get_untracked()
-                && !state.observing.get_untracked()
-            {
+            if state.generation.get_untracked() == generation && state.attached.get_untracked() {
                 drop(set_clipboard_text(text.to_string()));
             }
         })

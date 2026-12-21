@@ -5,7 +5,7 @@ use nsh_core::{
 };
 
 use crate::{
-    core::{AttachMode, Identity, Label},
+    core::{Identity, Label},
     hosts::Host,
 };
 
@@ -562,53 +562,35 @@ fn terminal_menu(
     }
     state.menu_open.set(true);
     let generation = state.generation.get_untracked();
-    let observing =
-        state.observing.get_untracked() && state.selected.get_untracked().as_ref() == Some(&target);
-    let mode = if observing {
-        "Take Control"
-    } else {
-        "View Only"
-    };
     let pin = if row.pinned { "Unpin" } else { "Pin" };
     state.setup.await_result(async move {
-        let action = if let Some(at) = at {
-            let choice = std::rc::Rc::new(std::cell::Cell::new(None));
-            let item = |label, value| {
-                let choice = choice.clone();
-                MenuItem::new(label).on_select(move || choice.set(Some(value)))
-            };
-            popup_menu_at(vec![item(mode, "mode"), item(pin, "pin")], at).await;
-            choice.get()
+        let toggle = if let Some(at) = at {
+            let chosen = std::rc::Rc::new(std::cell::Cell::new(false));
+            let selection = chosen.clone();
+            popup_menu_at(
+                vec![MenuItem::new(pin).on_select(move || selection.set(true))],
+                at,
+            )
+            .await;
+            chosen.get()
         } else {
             let answer = alert_dialog()
                 .action_sheet()
                 .title(row.name)
-                .action("mode", mode)
                 .action("pin", pin)
                 .cancel("cancel", "Cancel")
                 .show()
                 .await;
-            match answer.ok().and_then(|a| a.action).as_deref() {
-                Some("mode") => Some("mode"),
-                Some("pin") => Some("pin"),
-                _ => None,
-            }
+            answer.ok().and_then(|a| a.action).as_deref() == Some("pin")
         };
         state.menu_open.set(false);
         if generation != state.generation.get_untracked() || !state.available(&target) {
             return;
         }
-        match action {
-            Some("mode") => state.choose(
-                target,
-                if observing {
-                    AttachMode::Control
-                } else {
-                    AttachMode::Observe
-                },
-            ),
-            Some("pin") => state.set_label(&target, Label::Pinned(!row.pinned)),
-            _ => state.focus_terminal(),
+        if toggle {
+            state.set_label(&target, Label::Pinned(!row.pinned));
+        } else {
+            state.focus_terminal();
         }
     });
 }
