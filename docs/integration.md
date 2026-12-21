@@ -30,7 +30,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 | Upstream | Pin | License |
 | --- | --- | --- |
 | NSH Rust APIs, AppKit, UIKit, GTK, and ratatui backends | [0.10.0](https://github.com/longbridge/nsh/releases/tag/v0.10.0) from crates.io, [`292a348`](https://github.com/longbridge/nsh/tree/292a3489fbffc1002c8f6b70df44212d704f5316) | Apache-2.0 |
-| nsh-ghostty | [Herdrlet binding, `25041a3`](https://github.com/minifish-org/nsh-ghostty/tree/25041a3052881c6e5ef28216f49712907ea9988a) | Apache-2.0 |
+| nsh-ghostty | [Herdrlet binding, `16795b0`](https://github.com/minifish-org/nsh-ghostty/tree/16795b0b8a3e90f83dc0ce5f80a887fde37b3933) | Apache-2.0 |
 | libghostty-vt | [1.0.1, `108cacb`](https://github.com/ghostty-org/ghostty/tree/108cacb17ed8990840cd14abfce43d8ed8503ca1) via the `ghostty-vt` and `ghostty-vt-sys` 0.9.0 Rust bindings | MIT upstream, Apache-2.0 bindings |
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
 | Mac clipboard and Option flags | objc2 0.6.5, objc2-foundation and objc2-app-kit 0.3.2, block2 0.6.2, libc 0.2.191 | MIT for objc2, Foundation and block2, Zlib or Apache-2.0 or MIT for AppKit, MIT or Apache-2.0 for libc |
@@ -204,7 +204,7 @@ The updater and mobile SSH client now share `curve25519-dalek` 5.1.0, removing 4
 
 Use `cargo tree --locked --all-features -i nsh-core` in Herdrlet to check that the binding and platform backends resolve the same NSH types.
 
-Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `25041a3`.
+Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `16795b0`.
 
 ```sh
 cargo fmt --all -- --check
