@@ -2508,7 +2508,7 @@ dependencies = [
 [[package]]
 name = "nsh-ghostty"
 version = "0.1.0"
-source = "git+https://github.com/minifish-org/nsh-ghostty?rev=7aa20f359948bf42a5e47d8587d42ed5c5da5883#7aa20f359948bf42a5e47d8587d42ed5c5da5883"
+source = "git+https://github.com/minifish-org/nsh-ghostty?rev=f3b6e6c0429c76a675b4cdae4186f105f726c53c#f3b6e6c0429c76a675b4cdae4186f105f726c53c"
 dependencies = [
  "base64 0.22.1",
  "ghostty-vt",

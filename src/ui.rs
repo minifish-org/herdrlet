@@ -148,6 +148,7 @@ struct WindowState {
     display: Memo<Display>,
     foreground: Memo<bool>,
     terminal_focused: Signal<bool>,
+    terminal_pressed: Stored<bool>,
     font_size: Signal<f32>,
     option_as_alt: Signal<[bool; 2]>,
     cell: Memo<CellMetrics>,
@@ -317,6 +318,7 @@ impl WindowState {
         self.seen_turn.replace(None);
         self.find.reset();
         self.terminal_focused.set(false);
+        self.terminal_pressed.replace(false);
         self.generation
             .update(|value| *value = value.wrapping_add(1));
         self.viewer.replace(None);
@@ -593,6 +595,7 @@ impl WindowState {
             && !self.narrow_sidebar_open.get_untracked()
             && (self.observing.get_untracked()
                 || self.terminal_focused.get_untracked()
+                || self.terminal_pressed.get()
                 || self.find.focused.get_untracked()
                 || self.find.focus_pending.get_untracked()
                 || settings().frontend.is_tui()
@@ -679,6 +682,7 @@ fn ClientWindow() -> impl IntoElement {
         viewport,
         extent,
         terminal_focused: signal(false),
+        terminal_pressed: stored(false),
         foreground: computed(|| {
             lifecycle() == Lifecycle::Active
                 && window_state().is_none_or(|s| s.visible && s.focused && !s.minimized)
@@ -1019,8 +1023,18 @@ fn terminal_panel(
                 .when(tui, |panel| terminal_tools::tui_keys(panel, state.terminal))
                 .when(terminal_tools::enabled(), |panel| {
                     #[cfg(target_os = "macos")]
-                    let panel =
-                        panel.on_file_drop(move |event: &nsh_core::element::FileDropEvent| {
+                    let panel = panel
+                        // NSH reports the press before transferring focus from
+                        // Find to the terminal. Keep the initial mouse-down.
+                        .on_touch(move |event: &nsh_core::TouchEvent| {
+                            use nsh_core::TouchPhase;
+                            if event.phase != TouchPhase::Move {
+                                state
+                                    .terminal_pressed
+                                    .replace(event.phase == TouchPhase::Start);
+                            }
+                        })
+                        .on_file_drop(move |event: &nsh_core::element::FileDropEvent| {
                             if !input_blocked.get_untracked() && !state.find.focused.get_untracked()
                             {
                                 paste::drop_files(state, event);
@@ -1200,7 +1214,7 @@ fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
         }
         if !automatic
             && (input_blocked.get_untracked()
-                || state.find.focused.get_untracked()
+                || (state.find.focused.get_untracked() && !state.terminal_pressed.get())
                 || state.find.focus_pending.get_untracked())
         {
             return;

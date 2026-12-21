@@ -30,7 +30,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 | Upstream | Pin | License |
 | --- | --- | --- |
 | NSH Rust APIs, AppKit, UIKit, GTK, and ratatui backends | [0.10.0](https://github.com/longbridge/nsh/releases/tag/v0.10.0) from crates.io, [`292a348`](https://github.com/longbridge/nsh/tree/292a3489fbffc1002c8f6b70df44212d704f5316) | Apache-2.0 |
-| nsh-ghostty | [Herdrlet binding, `7aa20f3`](https://github.com/minifish-org/nsh-ghostty/tree/7aa20f359948bf42a5e47d8587d42ed5c5da5883) | Apache-2.0 |
+| nsh-ghostty | [Herdrlet binding, `f3b6e6c`](https://github.com/minifish-org/nsh-ghostty/tree/f3b6e6c0429c76a675b4cdae4186f105f726c53c) | Apache-2.0 |
 | libghostty-vt | [1.0.1, `108cacb`](https://github.com/ghostty-org/ghostty/tree/108cacb17ed8990840cd14abfce43d8ed8503ca1) via the `ghostty-vt` and `ghostty-vt-sys` 0.9.0 Rust bindings | MIT upstream, Apache-2.0 bindings |
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
 | Mac clipboard and Option flags | objc2 0.6.5, objc2-foundation and objc2-app-kit 0.3.2, block2 0.6.2, libc 0.2.191 | MIT for objc2, Foundation and block2, Zlib or Apache-2.0 or MIT for AppKit, MIT or Apache-2.0 for libc |
@@ -127,6 +127,16 @@ cargo test --locked --no-default-features --features tui
 
 A local scheduling comparison on Apple M4 used the NSH headless debug build and 8,332,800 bytes of mixed ANSI output per run. All 390 input events reached the test process across six runs. The existing eight-event limit yielded 11.77–12.42 ms p95 from injected text to PTY receipt. Adding a 6 ms cap yielded 12.04–12.63 ms. The scheduling limit stayed unchanged. These measurements exclude native keyboard and display latency.
 
+### Mouse selection in the Mac GUI (2026-12-21)
+
+Start `codex` in the disposable demo shell and run `!printf 'CODEX_SAMPLE 中文文本 END\nsecond_line_456\n'` in Codex. Leave the following pastes unsubmitted.
+
+1. Drag across both output lines and press ⌘C. Paste into the empty draft with ⌘V. Check for both lines in order, with one newline and no prompt characters. Repeat with a backward drag and with text in the draft.
+2. Shift-drag over the first line, then drag normally over the second. ⌘C should copy only `second_line_456`. Open Find with ⌘F and start a new drag directly on the output. The first drag should work.
+3. In View Only, check that a drag and ⌘C copy visible text without sending input or resizing the terminal.
+
+On Core 0.1.23 with Codex 0.179.0-alpha.5.1, the Mac GUI matched the expected clipboard text in 20 local trials and 10 over loopback OpenSSH. The connection recorded no focus loss during the drags. A local selection takes priority. For a program-owned selection, Ghostty encoded ⌘C as `CSI 99;9u` under Codex's negotiated keyboard mode. An ordinary shell with no selection received no bytes. Pi 1.10.0 also copied and pasted a mixed Chinese and English draft. These checks used no model calls.
+
 ### Agent input and image paste
 
 [Herdr Desktop](https://github.com/herdrdev/herdr-app/blob/3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885/src/terminal.rs#L988-L1024) distinguishes copied files, text and screenshots. Herdrlet connects directly to each Core, so a remote terminal may also be named `t1`. Screenshot pastes on both local and SSH terminals use [`terminal.put`](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/crates/herdr-core/src/put.rs#L8-L83) on the selected host. Core keeps up to 8 MiB per image with the terminal record. Ghostty pastes the returned path and a space only while the original attachment is current. Displaying Kitty graphics is independent of this operation.
@@ -182,7 +192,7 @@ The updater and mobile SSH client now share `curve25519-dalek` 5.1.0, removing 4
 
 Use `cargo tree --locked --all-features -i nsh-core` in Herdrlet to check that the binding and platform backends resolve the same NSH types.
 
-Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `7aa20f3`.
+Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `f3b6e6c`.
 
 ```sh
 cargo fmt --all -- --check
@@ -191,7 +201,7 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-The pinned binding passed 19 unit tests and seven public component tests on Apple Silicon, including a mid-redraw history clear and mouse tracking in the cell widget. These exercise fragmented and coalesced synchronized updates, deadline renewal, cursor-only updates, rolling history, graphics placement, composition, input and automatic replies. Herdrlet's `scrollbar_leaves_the_last_column_and_next_row_intact` test checks rendered cells with the NSH TUI backend.
+The pinned binding passed 20 unit tests and eight public component tests on Apple Silicon, including Command-C encoding, the handoff from local selection to application mouse tracking, a mid-redraw history clear and mouse tracking in the cell widget. These exercise fragmented and coalesced synchronized updates, deadline renewal, cursor-only updates, rolling history, graphics placement, composition, input and automatic replies. Herdrlet's `scrollbar_leaves_the_last_column_and_next_row_intact` test checks rendered cells with the NSH TUI backend.
 
 | Environment | 0.1.4 baseline with isolated Core 0.1.23 |
 | --- | --- |

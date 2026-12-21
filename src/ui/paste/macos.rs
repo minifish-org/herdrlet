@@ -177,8 +177,14 @@ impl Image {
     }
 }
 
+// Concurrent Finder fixtures have read each other's types on macOS even
+// with pasteboardWithUniqueName. Keep their AppKit operations separate.
+#[cfg(test)]
+static FINDER_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn finder_paths_and_file_references_beat_the_icon_and_name_but_text_stays_text() {
+    let _guard = FINDER_FIXTURE.lock().unwrap();
     autoreleasepool(|_| {
         let board = NSPasteboard::pasteboardWithUniqueName();
         board.clearContents();
@@ -258,6 +264,7 @@ fn finder_multiple_items_retain_their_order_and_distinct_filenames() {
     use objc2::runtime::ProtocolObject;
     use objc2_app_kit::NSPasteboardItem;
     use objc2_foundation::NSArray;
+    let _guard = FINDER_FIXTURE.lock().unwrap();
     autoreleasepool(|_| {
         let board = NSPasteboard::pasteboardWithUniqueName();
         board.clearContents();

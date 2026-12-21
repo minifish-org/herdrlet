@@ -75,6 +75,7 @@ impl WindowState {
         self.attached.set(false);
         self.find.reset();
         self.terminal_focused.set(false);
+        self.terminal_pressed.replace(false);
         self.notice.set("Reconnecting…".into());
     }
 

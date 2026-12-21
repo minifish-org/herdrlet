@@ -5,7 +5,7 @@ use nsh_core::{
         desktop::{MenuItem, popup_menu},
         input,
     },
-    keymap::{Keystroke, OverFocused, When},
+    keymap::{Keystroke, Modifiers, OverFocused, When},
     prelude::*,
 };
 use nsh_ghostty::{FONT_SIZE, GhosttyTerminal, GhosttyTerminalApi};
@@ -97,6 +97,20 @@ pub(super) fn copy(state: WindowState) {
         let selection = api.selection_text();
         if !selection.is_empty() {
             drop(set_clipboard_text(selection));
+        } else if enabled()
+            && state.terminal_focused.get_untracked()
+            && !state.observing.get_untracked()
+        {
+            // An application can own the selection. Let Ghostty encode the
+            // actual Command shortcut. Ctrl+C could interrupt the program.
+            api.send_key(
+                "c",
+                "KeyC",
+                Modifiers {
+                    cmd: true,
+                    ..Default::default()
+                },
+            );
         }
     }
 }
