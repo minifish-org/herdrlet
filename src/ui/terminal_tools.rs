@@ -8,7 +8,7 @@ use nsh_core::{
     keymap::{Keystroke, Modifiers, OverFocused, When},
     prelude::*,
 };
-use nsh_ghostty::{FONT_SIZE, GhosttyTerminal, GhosttyTerminalApi};
+use nsh_ghostty::{GhosttyTerminal, GhosttyTerminalApi};
 
 use super::{TerminalTarget, WindowState, colors, settings, terminal_choices};
 
@@ -222,7 +222,7 @@ pub(super) fn bind_keys(
                 if !blocked.get_untracked() {
                     state.font_size.update(|n| {
                         *n = if delta == 0. {
-                            FONT_SIZE
+                            f32::from(super::DesktopPreferences::DEFAULT_FONT_SIZE)
                         } else {
                             (*n + delta).clamp(8., 32.)
                         }
@@ -294,7 +294,7 @@ pub(super) fn find_bar(state: WindowState) -> impl IntoElement {
                 .flex_1()
                 .h(px(23.0))
                 .px(px(7.0))
-                .text_size(px(12.0))
+                .text_size(px(13.0))
                 .text_color(colors::TEXT)
                 .bg(colors::FIELD)
                 .rounded(px(5.0)),
@@ -303,7 +303,7 @@ pub(super) fn find_bar(state: WindowState) -> impl IntoElement {
             move || find.no_matches.get(),
             || {
                 text("No matches")
-                    .text_size(px(12.0))
+                    .text_size(px(13.0))
                     .text_color(colors::SECONDARY)
             },
         ))
@@ -328,7 +328,7 @@ fn find_button(symbol: &'static str, label: &'static str, action: impl Fn() + 's
         .justify_center()
         .rounded(px(5.0))
         .hover(|style| style.bg(colors::HOVER))
-        .child(text(symbol).text_size(px(14.0)).text_color(colors::TEXT))
+        .child(text(symbol).text_size(px(15.0)).text_color(colors::TEXT))
 }
 
 #[derive(Clone, Copy)]

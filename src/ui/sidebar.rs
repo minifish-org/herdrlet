@@ -54,7 +54,7 @@ pub(super) fn terminal_sidebar(
                 .child(
                     text("Hosts")
                         .flex_1()
-                        .text_size(px(12.0))
+                        .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if desktop {
                             colors::MUTED
@@ -244,7 +244,7 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                         .child(
                             text("●")
                                 .flex_shrink_0()
-                                .text_size(px(8.0))
+                                .text_size(px(9.0))
                                 .accessibility_elements_hidden(true)
                                 .text_color(move || {
                                     if connected.get() {
@@ -262,7 +262,7 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                                 .min_w(px(0.0))
                                 .when(tui, |name| name.ml(px(8.0)))
                                 .truncate()
-                                .text_size(px(12.0))
+                                .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if desktop {
                                     colors::TEXT
@@ -300,7 +300,7 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
             || {
                 text("Programs stop after the last login session closes.")
                     .px(px(7.))
-                    .text_size(px(11.))
+                    .text_size(px(12.0))
                     .text_color(Activity::Blocked.color())
             },
         ))
@@ -336,7 +336,7 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                                     error.get().unwrap_or_else(|| status.get().to_owned())
                                 })
                                 .number_of_lines(2)
-                                .text_size(px(11.0))
+                                .text_size(px(12.0))
                                 .text_color(colors::MUTED),
                             )
                             .child(dynamic(move || {
@@ -365,7 +365,7 @@ pub(super) fn count_badge(count: impl Fn() -> usize + Copy + 'static) -> impl In
                 .label(move || format!("{} pending", count()))
                 .child(
                     text(move || count().to_string())
-                        .text_size(px(12.0))
+                        .text_size(px(13.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(colors::TEXT),
                 )
@@ -517,7 +517,7 @@ fn terminal_row(
                     })
                 })
                 .w(px(16.))
-                .text_size(px(11.))
+                .text_size(px(12.0))
                 .text_color(move || {
                     if row.with(|r| r.pinned) {
                         Activity::Blocked.color()
@@ -534,7 +534,7 @@ fn terminal_row(
                 .flex_1()
                 .min_w(px(0.0))
                 .truncate()
-                .text_size(px(13.0))
+                .text_size(px(14.0))
                 .text_color(move || {
                     if selected.get() {
                         colors::TEXT
@@ -546,7 +546,7 @@ fn terminal_row(
         .child(
             text(move || status.get())
                 .flex_shrink_0()
-                .text_size(px(10.0))
+                .text_size(px(11.0))
                 .text_color(move || activity.get().color()),
         )
 }
@@ -645,7 +645,7 @@ pub(super) fn icon_button(
 
 fn button_text(label: &'static str) -> Text {
     text(label)
-        .text_size(px(12.0))
+        .text_size(px(13.0))
         .text_color(colors::SECONDARY)
 }
 
@@ -657,7 +657,7 @@ fn disclosure_glyph(expanded: Memo<bool>, tui: bool) -> Text {
         (false, false) => "▸",
     })
     .flex_shrink_0()
-    .text_size(px(15.0))
+    .text_size(px(16.0))
     .text_color(if tui { colors::TEXT } else { colors::SECONDARY })
     .pointer_events(PointerEvents::None)
     .accessibility_elements_hidden(true)

@@ -94,5 +94,5 @@ fn key(label: &'static str, description: &'static str, press: impl Fn() + 'stati
         .justify_center()
         .rounded(px(6.0))
         .bg(colors::CONTROL)
-        .child(text(label).text_size(px(12.0)).text_color(colors::TEXT))
+        .child(text(label).text_size(px(13.0)).text_color(colors::TEXT))
 }

@@ -32,7 +32,22 @@ pub struct DesktopPreferences {
     pub sidebar_width: Option<u16>,
     pub sidebar_hidden: bool,
     pub font_size: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_font_size: Option<u8>,
     pub option_as_alt: [bool; 2],
+}
+
+impl DesktopPreferences {
+    pub const DEFAULT_FONT_SIZE: u8 = 14;
+
+    pub fn terminal_font_size(self) -> u8 {
+        // Older versions saved 13 even when only the sidebar changed.
+        // Remember the default at save time so a later custom 13 survives.
+        self.font_size
+            .filter(|&size| size != self.default_font_size.unwrap_or(13))
+            .unwrap_or(Self::DEFAULT_FONT_SIZE)
+            .clamp(8, 32)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -229,6 +244,22 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn terminal_font_tracks_the_default_and_preserves_custom_zoom() {
+        for (settings, expected) in [
+            (r#"{}"#, 14),
+            (r#"{"font_size":13,"sidebar_width":256}"#, 14),
+            (r#"{"font_size":16}"#, 16),
+            (r#"{"font_size":13,"default_font_size":14}"#, 13),
+        ] {
+            let prefs: DesktopPreferences = serde_json::from_str(settings).unwrap();
+            assert_eq!(prefs.terminal_font_size(), expected);
+            let saved = serde_json::to_vec(&prefs).unwrap();
+            let restored: DesktopPreferences = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(restored.terminal_font_size(), expected);
+        }
+    }
 
     #[test]
     fn remembers_successful_hosts_and_merges_updates() -> io::Result<()> {

@@ -685,6 +685,7 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         .px(px(10.0))
         .rounded(px(7.0))
         .bg(colors::FIELD)
+        .text_size(px(15.0))
         .text_color(colors::TEXT);
     let address = if mobile {
         address
@@ -713,7 +714,7 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         .gap(px(10.0))
         .child(
             text("Connect over SSH")
-                .text_size(px(17.0))
+                .text_size(px(18.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors::TEXT),
         )
@@ -723,7 +724,7 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         move || mobile && !setup.mobile_notice.get().is_empty(),
         move || {
             text(move || setup.mobile_notice.get())
-                .text_size(px(12.0))
+                .text_size(px(13.0))
                 .text_color(colors::SECONDARY)
         },
     ));
@@ -763,5 +764,5 @@ fn action(label: &'static str, press: impl Fn() + 'static) -> View {
         .bg(colors::CONTROL)
         .hover(|style| style.bg(colors::HOVER))
         .focus_visible(|style| style.bg(colors::FOCUS))
-        .child(text(label).text_size(px(13.0)).text_color(colors::TEXT))
+        .child(text(label).text_size(px(14.0)).text_color(colors::TEXT))
 }

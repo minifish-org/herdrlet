@@ -35,7 +35,7 @@ pub fn run() -> ExitCode {
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/herdrlet-icon.icns");
             path.is_file().then_some(path)
         },
-        size: (920, 620),
+        size: (crate::ui::DEFAULT_WINDOW_WIDTH as i32, 620),
         ..Default::default()
     };
     #[cfg(target_os = "macos")]

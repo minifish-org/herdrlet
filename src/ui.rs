@@ -27,7 +27,7 @@ use nsh_core::{
     prelude::*,
 };
 use nsh_ghostty::{
-    CellMetrics, FONT_SIZE, GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent, LINE_HEIGHT,
+    CellMetrics, GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent, LINE_HEIGHT,
     TUI_SCROLLBAR_COLS, ghostty_terminal,
 };
 use tokio::{runtime::Handle, sync::oneshot};
@@ -44,7 +44,8 @@ use crate::{
     wire::Endpoint,
 };
 
-const DEFAULT_WINDOW_WIDTH: f32 = 920.0;
+// Leave room for 80 columns of 14 pt Menlo with the default sidebar open.
+pub(super) const DEFAULT_WINDOW_WIDTH: f32 = 924.0;
 const DEFAULT_SIDEBAR_WIDTH: f32 = 228.0;
 const MIN_SIDEBAR_WIDTH: f32 = 168.0;
 const MIN_TERMINAL_WIDTH: f32 = 240.0;
@@ -616,11 +617,7 @@ fn ClientWindow() -> impl IntoElement {
     let setup = ConnectionSetup::new(settings().endpoint.clone());
     let tui = settings().frontend.is_tui();
     let (prefs, initial_target) = setup.desktop();
-    let font_size = signal(
-        prefs
-            .font_size
-            .map_or(FONT_SIZE, |size| f32::from(size.clamp(8, 32))),
-    );
+    let font_size = signal(f32::from(prefs.terminal_font_size()));
     let cell = computed(move || CellMetrics::measure(tui, font_size.get()));
     let scrollbar_cols = if tui {
         f32::from(TUI_SCROLLBAR_COLS)
@@ -706,6 +703,7 @@ fn ClientWindow() -> impl IntoElement {
                 sidebar_width: Some(preferred_sidebar_width.get().round() as u16),
                 sidebar_hidden: !prefers_sidebar_open.get(),
                 font_size: Some(font_size.get() as u8),
+                default_font_size: Some(DesktopPreferences::DEFAULT_FONT_SIZE),
                 option_as_alt: state.option_as_alt.get(),
             };
             if previous
@@ -933,7 +931,7 @@ fn window_header(
                     dynamic(move || {
                         if narrow_mobile() {
                             text(if sidebar_open.get() { "›" } else { "‹" })
-                                .text_size(px(26.0))
+                                .text_size(px(27.0))
                                 .text_color(stroke)
                                 .into_element()
                         } else if tui {
@@ -1083,7 +1081,7 @@ fn terminal_panel(
                                         "Open a terminal from the sidebar"
                                     }
                                 })
-                                .text_size(px(14.0))
+                                .text_size(px(15.0))
                                 .text_color(colors::SECONDARY),
                             )
                     },
@@ -1114,7 +1112,7 @@ fn terminal_panel(
                         })
                         .flex_1()
                         .when(tui, |notice| notice.min_w(px(0.0)))
-                        .text_size(px(12.0))
+                        .text_size(px(13.0))
                         .text_color(colors::SECONDARY)
                     },
                 ))
@@ -1123,7 +1121,7 @@ fn terminal_panel(
                         text("F10 Exit")
                             .flex_shrink_0()
                             .ml(px(8.0))
-                            .text_size(px(12.0))
+                            .text_size(px(13.0))
                             .text_color(colors::MUTED),
                     )
                 }),
