@@ -1,6 +1,7 @@
 """Exercise real Herdrlet clients and offline agent CLIs in one disposable Core."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -494,6 +495,9 @@ def build(folder, binding):
     manifest = folder / "Cargo.toml"
     toml = (project / "Cargo.toml").read_text()
     toml += f'\n[[bin]]\nname = "{name}"\npath = "src/main.rs"\n'
+    # macOS keeps hundreds of split debug objects per temporary build.
+    # Disable them only for the test binary, leaving dependency builds alone.
+    toml += '\n[profile.dev.package.herdrlet]\ndebug = 0\n'
     if binding:
         toml += '\n[patch."https://github.com/minifish-org/nsh-ghostty"]\n'
         toml += 'nsh-ghostty = {path = ' + json.dumps(str(binding.resolve())) + '}\n'
@@ -526,7 +530,10 @@ def build(folder, binding):
     driver = folder / "window.o"
     sp.run(["xcrun", "clang", "-Wall", "-Werror", "-fobjc-arc", "-c", "scripts/agent-window.m",
             "-o", driver], cwd=project, check=True)
-    sp.run(["cargo", "rustc", *common, "--locked", "--", "-C", f"link-arg={driver}"],
+    # rustc links from the temporary package root. Key the link argument
+    # by object content so a random directory doesn't create a new target.
+    driver = driver.rename(folder / (hashlib.sha256(driver.read_bytes()).hexdigest() + ".o"))
+    sp.run(["cargo", "rustc", *common, "--locked", "--", "-C", f"link-arg={driver.name}"],
            cwd=project, check=True)
     return tui, shutil.copy2(target / "debug" / name, folder / "gui")
 
