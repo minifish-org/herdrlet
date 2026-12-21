@@ -1,0 +1,66 @@
+// Linked only by agent-checks.py. Drive this process's own AppKit window.
+// No global event tap, accessibility permission, or production test interface.
+#import <AppKit/AppKit.h>
+
+static void step(NSString *line) {
+    NSWindow *window = NSApp.keyWindow;
+    if (!window) {
+        for (NSWindow *candidate in NSApp.windows) {
+            if (candidate.visible && candidate.canBecomeKeyWindow && candidate.contentView.bounds.size.width > 400) {
+                window = candidate;
+                [window makeKeyWindow];
+                break;
+            }
+        }
+    }
+    if (!window || !window.visible || window.contentView.bounds.size.width < 400) {
+        puts("waiting");
+        return;
+    }
+    NSArray<NSString *> *args = [line componentsSeparatedByString:@" "];
+    NSInteger number = window.windowNumber;
+    NSSize size = window.contentView.bounds.size;
+    double time = NSProcessInfo.processInfo.systemUptime;
+    if ([args[0] isEqual:@"window"]) {
+        printf("%g %g\n", size.width, size.height);
+        return;
+    } else if ([args[0] isEqual:@"key"] && args.count == 4) {
+        NSString *text = args[2];
+        NSEventModifierFlags flags = args[3].boolValue ? NSEventModifierFlagCommand : 0;
+        for (int down = 1; down >= 0; down--) {
+            NSEvent *event = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
+                location:NSZeroPoint modifierFlags:flags timestamp:time windowNumber:number
+                context:nil characters:text charactersIgnoringModifiers:text isARepeat:NO
+                keyCode:args[1].intValue];
+            [NSApp sendEvent:event];
+        }
+    } else if ([args[0] isEqual:@"point"] && args.count == 5) {
+        NSPoint p = NSMakePoint(args[2].doubleValue, size.height - args[3].doubleValue);
+        NSEventModifierFlags flags = args[4].boolValue ? NSEventModifierFlagShift : 0;
+        NSEvent *event = [NSEvent mouseEventWithType:args[1].intValue location:p
+            modifierFlags:flags timestamp:time windowNumber:number context:nil
+            eventNumber:0 clickCount:1 pressure:1];
+        [NSApp sendEvent:event];
+    } else if ([args[0] isEqual:@"close"]) {
+        [window performClose:nil];
+    } else {
+        abort();
+    }
+    puts("ok");
+}
+
+__attribute__((constructor)) static void start_driver(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            char buffer[128];
+            while (fgets(buffer, sizeof buffer, stdin)) {
+                @autoreleasepool {
+                    NSString *line = [[NSString stringWithUTF8String:buffer]
+                        stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+                    dispatch_sync(dispatch_get_main_queue(), ^{ step(line); });
+                    fflush(stdout);
+                }
+            }
+        });
+    });
+}

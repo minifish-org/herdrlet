@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 permissions:
@@ -37,6 +36,9 @@ jobs:
       - run: cargo test --locked --all-features
       - run: cargo build --locked
       - run: cargo build --locked --no-default-features --features tui
+      - name: Test shell, Codex and Pi in AppKit and the standalone TUI
+        if: runner.os == 'macOS'
+        run: sh scripts/ci-agent-checks.sh
       - name: Check TUI linkage
         if: runner.os == 'Linux'
         shell: bash

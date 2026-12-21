@@ -89,7 +89,7 @@ Prefer keyboard-first desktop interaction, with an unobtrusive connection/error 
 - Initialize the Rust project; pin known-good dependency revisions and commit `Cargo.lock`.
 - Compile an NSH window with a real `nsh-ghostty` view in external-stream mode (no local PTY).
 - Connect to an existing local hc using the documented protocol; list terminals and attach to one.
-- Forward real terminal output into the widget and user input/resize back to hc. Respect observe-only/ownership rules as defined by the protocol; do not steal control silently.
+- Forward real terminal output into the widget and user input/resize back to hc. Respect Core's shared-input contract and send input only to the current attachment.
 - Reuse upstream stream reconstruction and flow-control logic whenever possible. Handle split frames, ordering, credits, bounded buffering, terminal-generated responses and detach correctly. Avoid duplicating terminal-generated replies already handled by hc.
 - Demonstrate attach to an already-running terminal and re-attach after disconnect. Reconstruct the screen exactly as the documented protocol permits, without blindly appending stale bytes. Mark a missing capability as a blocker.
 
@@ -113,6 +113,14 @@ Evaluate NSH's actual iOS/Android backend and nsh-ghostty support and implement 
 
 Use a dedicated disposable hc session/terminal or an explicitly selected test host. Do not write to, kill, or resize unrelated user terminals during automated tests. If a live test requires credentials, installed agents, or a GUI that is unavailable, report it as **NOT RUN**, not passed. Provide actual commands/results and a manual test recipe for anything requiring a human.
 
+### Required on every change and before every release
+
+- Follow [Core experience checks](docs/agent-checks.md) for **Codex and Pi separately**, with a plain shell as the control. Run the locked Rust checks, the pinned binding's own tests and `python3 scripts/agent-checks.py` on macOS. This includes dependency upgrades, packaging, documentation and test changes. Verify both repositories' CI at the exact revisions. A shell check alone cannot establish agent behavior.
+- Exercise the native Mac GUI and standalone TUI. Verify real input bytes, focus, both drag directions, Shift then ordinary drag, Find, wrapping, mixed Chinese and code, one unsubmitted paste, scrolling, resize, switching and reattach. Preserve F2 pass-through, Shift+F2 for a new terminal and F10 to exit. For every regression, add a failing case at the responsible layer and verify it against the fix.
+- Keep binding tests and requirements in the root `AGENTS.md` of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty/blob/main/AGENTS.md) as well. Test a local binding candidate in Herdrlet, then repeat on the exact Git pin and lockfile. Never edit a Cargo cached checkout or the upstream NSH project to make a test pass.
+- Use a private Core and synthetic data. Never touch a personal clipboard. Run exact system copy/paste checks on a disposable desktop. Report versions, revisions, commands and PASS / FAIL / NOT RUN for each client and agent. A copy prompt or highlight alone is insufficient.
+- Before tagging, signing, uploading or publishing, run `sh scripts/check-release.sh` and the [release matrix](docs/agent-checks.md#before-release), including the actual artifacts, SSH, IME and applicable iPhone/iPad checks. A failed or missing required check blocks release. A passing check never authorizes publication.
+
 | ID | Required behavior | Acceptance evidence |
 | --- | --- | --- |
 | A1 | Real macOS build | `cargo build --locked` succeeds; `cargo run --locked` launches the native window. Document any platform prerequisites. |
@@ -123,7 +131,7 @@ Use a dedicated disposable hc session/terminal or an explicitly selected test ho
 | A6 | Screen recovery | Attach to a populated screen and an alternate-screen program, disconnect, let output change, reconnect. Confirm current screen, cursor, and subsequent output match the reference client within the protocol's documented guarantees. |
 | A7 | Remote | With an explicitly configured SSH test host, attach to a remote hc terminal, send input and verify output and host-local working directory. Disconnect/reconnect without stopping the process. Verify bad host/authentication failures are surfaced. |
 | A8 | Responsiveness | Run a reproducible high-output fixture while typing and switching terminals. UI remains responsive; queues are bounded and no permanent growth occurs after repeated attach/detach. Record hardware, workload, latency, CPU and memory if measurable; no fabricated FPS or performance claims. |
-| A9 | Safety | Closing/switching the client never calls kill/stop. Observe-only attachment does not send input or resize. Failed connections and stale events do not alter a different terminal. |
+| A9 | Safety | Closing/switching the client never calls kill/stop. A stale attachment cannot send input or resize. Failed connections and stale events do not alter a different terminal. |
 | A10 | Quality gates | `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` pass for supported targets, or document concrete upstream/environment blockers. |
 
 For the first runnable checkpoint, complete A1, A2 and A5, then A3/A6. Continue to P1 and remote verification; do not block the initial local demo on optional agent installations or unavailable SSH credentials. A complete PoC is not declared until required live tests have been run or their unverified status is explicitly reported.

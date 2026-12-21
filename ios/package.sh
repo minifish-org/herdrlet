@@ -42,6 +42,9 @@ case "${1-}" in
 esac
 
 cd "$(dirname "$0")/.."
+if [ "$1" = store ]; then
+    sh scripts/check-release.sh >&2
+fi
 . ./scripts/package-build-paths.sh
 sdk_root=$(xcrun --sdk "$sdk" --show-sdk-path)
 version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)

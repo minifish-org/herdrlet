@@ -4,6 +4,8 @@ The binary release targets are the Apple Silicon macOS GUI and TUI and the unive
 
 Before tagging a release, run the [build and test checks](integration.md#checks) from a fresh clone with the exact `nsh-ghostty` revision in `Cargo.toml`. Use a new version and tag for public downloads. Keep the v0.1.0 and v0.1.1 releases as private drafts because their macOS binaries contain absolute build paths.
 
+Run `sh scripts/check-release.sh` and complete the [Codex and Pi release matrix](agent-checks.md#before-release). The Mac `--release` and iOS `store` packagers run the script before signing. It uses GitHub CLI to require successful push CI, including the agent step, for this exact commit and the locked binding. Commit and verify changes before packaging. Local and simulator builds remain available for testing. Check the packaged candidates before any upload or publication.
+
 ## Set up Apple signing
 
 Sign in to the developer team in Xcode Settings under Accounts. In Manage Certificates, create or import a **Developer ID Application** identity for macOS downloads and an **Apple Distribution** identity for App Store Connect. Use `security find-identity -v -p codesigning` to verify both identities have their private keys available on the build Mac. [Xcode signing identities](https://developer.apple.com/documentation/Xcode/sharing-your-teams-signing-certificates)

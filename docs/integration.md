@@ -47,6 +47,8 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 
 ## Checks
 
+Run the [Codex and Pi core experience checks](agent-checks.md) on every change. The native window, real agents, binding and artifact checks have separate results.
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings

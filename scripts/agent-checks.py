@@ -1,0 +1,454 @@
+"""Exercise real Herdrlet clients and offline agent CLIs in one disposable Core."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import subprocess as sp
+import tempfile
+import time
+import unicodedata
+
+
+NAMES = ("shell", "codex", "pi")
+LINE = "SAMPLE 中文文本 END"
+CODE = "    return 42;"
+
+
+def require(ok, what):
+    if not ok:
+        raise RuntimeError(what)
+
+
+def wait(check, what, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.08)
+    raise TimeoutError(what)
+
+
+class Fixture:
+    def __init__(self, root):
+        self.root = root
+        self.socket = root / "core.sock"
+        self.mux = root / "mux.sock"
+        proxy = "http://127.0.0.1:1"
+        self.env = dict(
+            HOME=str(root), PATH=os.environ["PATH"], TERM="xterm-256color",
+            LANG="en_US.UTF-8", SHELL="/bin/sh", ZDOTDIR=str(root),
+            XDG_STATE_HOME=str(root), XDG_CONFIG_HOME=str(root), XDG_RUNTIME_DIR=str(root),
+            HC_SESSION=root.name, HC_SOCKET=str(self.socket),
+            CODEX_HOME=str(root / "codex"), PI_CODING_AGENT_DIR=str(root / "pi"),
+            PI_OFFLINE="1", DO_NOT_TRACK="1", HTTP_PROXY=proxy, HTTPS_PROXY=proxy,
+            ALL_PROXY=proxy, NO_PROXY="127.0.0.1,localhost",
+        )
+        (root / "codex").mkdir()
+        (root / "pi").mkdir()
+        # No credentials or provider. Both real CLIs only execute local ! commands.
+        (root / "codex/config.toml").write_text(f'''model_provider = "local"
+model = "gpt-5.4"
+cli_auth_credentials_store = "file"
+check_for_update_on_startup = false
+[analytics]
+enabled = false
+[feedback]
+enabled = false
+[model_providers.local]
+name = "No listener"
+base_url = "{proxy}/v1"
+wire_api = "responses"
+requires_openai_auth = false
+env_key = "HERDRLET_MISSING_KEY"
+request_max_retries = 0
+stream_max_retries = 0
+''')
+
+    def run(self, *args):
+        return sp.check_output(args, cwd=self.root, env=self.env, timeout=20, text=True)
+
+    def hc(self, *args):
+        return self.run("hc", *args)
+
+    def get(self, name):
+        return json.loads(self.hc("get", name))
+
+    def read(self, name):
+        return self.hc("read", name)
+
+    def identities(self):
+        return [(t["address"], t["pid"], t["created_ms"]) for t in map(self.get, NAMES)]
+
+    def grid(self, name):
+        term = self.get(name)
+        return term["cols"], term["rows"]
+
+    def launch(self, name, program, *args):
+        folder = self.root / ("q-" + name)
+        folder.mkdir()
+        (folder / "answer.sh").write_text(
+            f"echo '{name.upper()}_{LINE}'\nsleep 0.5\necho '{CODE}'\necho 'second_line_456'\n"
+        )
+        self.hc("run", "--bg", "--no-parent", "--cwd", folder, "--name", name,
+                "--", shutil.which(program), *args)
+
+    def ready(self, name):
+        text = self.read(name).lower()
+        if "trust" in text and "continue" in text:
+            self.hc("keys", name, "enter")
+            time.sleep(0.5)
+            return False
+        labels = ("for shortcuts", "ask codex") if name == "codex" else ("pi v", "/login", "hotkeys")
+        return any(label in text for label in labels) and "loading" not in text
+
+    def start(self):
+        for program in ("hc", "codex", "pi"):
+            print(self.run(program, "--version").strip(), flush=True)
+        self.hc("server", "start")
+        require(self.socket.is_socket() and json.loads(self.hc("ls"))["terminals"] == [],
+                "Expected a new empty private Core")
+        self.launch("shell", "/bin/sh", "-i")
+        self.launch("codex", "codex", "--strict-config", "--sandbox", "read-only")
+        self.launch("pi", "pi", "--offline", "--no-tools", "--no-context-files", "--no-mcp",
+                    "--no-session", "--no-extensions", "--no-skills", "--no-themes",
+                    "--no-prompt-templates")
+        for name in ("codex", "pi"):
+            wait(lambda: self.ready(name), f"{name} startup", 60)
+        self.hc("send", "shell", "echo SHELL_$(expr 3 + 4)")
+        wait(lambda: "SHELL_7" in self.read("shell"), "shell ready")
+        self.original = self.identities()
+
+    def stop(self):
+        if self.mux.is_socket():
+            sp.run(["tmux", "-S", self.mux, "kill-server"], env=self.env,
+                   stderr=sp.DEVNULL, timeout=5)
+        if self.socket.is_socket():
+            self.hc("server", "stop")
+
+
+class Tui:
+    def __init__(self, fixture, binary):
+        self.f = fixture
+        self.binary = binary
+
+    def tm(self, *args):
+        return self.f.run("tmux", "-f", "/dev/null", "-S", self.f.mux, *args)
+
+    def pane(self):
+        return self.tm("capture-pane", "-p", "-t", "trial")
+
+    def expect(self, marker):
+        wait(lambda: marker in self.pane(), f"TUI display {marker!r}")
+
+    def send(self, chars):
+        self.tm("send-keys", "-t", "trial", "-H", *(f"{b:02x}" for b in chars.encode()))
+
+    def open(self):
+        self.tm("new-session", "-d", "-x", "112", "-y", "35", "-s", "trial",
+                self.binary, "--socket", self.f.socket)
+        for label in ("q-shell", ">_ q-codex", "π q-pi"):
+            self.expect(label)
+
+    def select(self, name):
+        rows = self.pane().splitlines()
+        y = next(i + 1 for i, line in enumerate(rows) if "q-" + name in line[:31])
+        self.send(f"\033[<0;10;{y}M\033[<0;10;{y}m")
+        wait(lambda: self.f.grid(name)[0] < 112, f"TUI attaching {name}")
+
+    def close(self):
+        self.tm("send-keys", "-t", "trial", "F10")
+        wait(lambda: sp.run(["tmux", "-S", self.f.mux, "has-session", "-t", "trial"],
+                            env=self.f.env, stderr=sp.DEVNULL).returncode == 1, "F10 exit")
+        require(self.f.identities() == self.f.original, "Terminals changed after F10")
+
+    def sample(self, name):
+        if name != "shell":
+            self.select(name)
+            self.expect("OpenAI Codex" if name == "codex" else "/login")
+        if name == "pi":
+            self.send("/hotkeys")
+            self.expect("/hotkeys")
+            self.send("\r")
+            self.expect("excluded from context")
+            self.wheel(64)
+            self.expect("Jump to latest message")
+            self.wheel(65)
+            self.expect("excluded from context")
+        command = ("" if name == "shell" else "!") + "sh answer.sh"
+        self.send(command)
+        self.expect("sh answer.sh")
+        if name != "shell":
+            require("!sh answer.sh" in self.f.read(name).replace("! ", "!"),
+                    f"{name} local shell prefix missing")
+        # Codex treats Enter during a burst of typed text as a pasted newline.
+        time.sleep(0.4)
+        self.send("\r")
+        self.expect(name.upper() + "_" + LINE)
+        self.expect("second_line_456")
+        self.expect(CODE)
+
+    def wheel(self, code):
+        self.send(f"\033[<{code};65;12M" * 5)
+
+    def check(self):
+        self.open()
+        self.select("shell")
+        self.expect("SHELL_7")
+        self.send("printf 'HIST-%03d\\n' $(seq 1 100)\r")
+        self.expect("HIST-100")
+        self.wheel(64)
+        wait(lambda: "HIST-100" not in self.pane() and "HIST-080" in self.pane(), "wheel up")
+        self.wheel(65)
+        self.expect("HIST-100")
+        self.sample("shell")
+        for name in ("codex", "pi"):
+            self.sample(name)
+            if name == "codex":
+                self.tm("send-keys", "-t", "trial", "F2")
+                self.expect("Warnings")
+                self.tm("send-keys", "-t", "trial", "Escape")
+                wait(lambda: "Warnings" not in self.pane(), "Codex dismiss F2")
+            turn = self.f.get(name).get("turn")
+            draft = name + "Draft中文🐈"
+            self.send(f"\033[200~{draft}\nnextXYZ\033[201~")
+            self.expect(draft)
+            self.expect("nextXYZ")
+            self.send("\x7f")
+            wait(lambda: "nextXYZ" not in self.pane() and "nextXY" in self.pane(),
+                 f"{name} backspace")
+            text = self.f.read(name)
+            require(text.count(draft) == text.count("nextXY") == 1 and "nextXYZ" not in text,
+                    f"{name} paste duplicated or corrupted")
+            require(self.f.get(name).get("turn") == turn, f"{name} paste was submitted")
+            print(f"PASS TUI {name} output, multiline paste and backspace", flush=True)
+        old = self.f.grid("pi")
+        self.tm("resize-window", "-t", "trial", "-x", "102", "-y", "30")
+        wait(lambda: self.f.grid("pi")[0] < old[0] and self.f.grid("pi")[1] < old[1], "resize")
+        self.expect("piDraft中文🐈")
+        self.close()
+        self.open()
+        for name, other in (("codex", "pi"), ("pi", "codex")):
+            self.select(name)
+            self.expect(name + "Draft中文🐈")
+            self.expect("nextXY")
+            require(other + "Draft" not in self.pane(), "Stale text crossed attachments")
+        self.close()
+        print("PASS TUI scroll, F2, resize, switch, F10 and reattach", flush=True)
+
+
+class Mac:
+    """AppKit receives NSEvents inside a test-only build of the desktop binary."""
+
+    def __init__(self, fixture, binary, clipboard):
+        self.f = fixture
+        self.binary = binary
+        self.clipboard = clipboard
+
+    def step(self, *args):
+        require(self.proc.poll() is None, "Mac GUI exited early")
+        print(*args, file=self.proc.stdin, flush=True)
+        require(select.select([self.proc.stdout], [], [], 5)[0], "AppKit driver stalled")
+        reply = self.proc.stdout.readline().strip()
+        if args[0] == "window":
+            return None if reply == "waiting" else tuple(map(float, reply.split()))
+        require(reply == "ok", f"AppKit driver could not send {args[0]}")
+
+    def key(self, char, cmd=False):
+        codes = {"1": 18, "2": 19, "3": 20, "4": 21, "=": 24, "0": 29,
+                 "f": 3, "c": 8, "v": 9, "\x1b": 53}
+        self.step("key", codes[char], char, int(cmd))
+
+    def select(self, name):
+        self.key(str(NAMES.index(name) + 1), True)
+        wait(lambda: self.f.grid(name)[0] < 112, f"Mac GUI attaching {name}")
+        wait(lambda: name.upper() + "_" + LINE in self.f.read(name), f"{name} redraw")
+        # The agent redraws after SIGWINCH and Core then sends the updated frame.
+        time.sleep(0.25)
+        if name != "shell":
+            require(name + "Draft中文🐈" in self.f.read(name), f"{name} draft on GUI attach")
+
+    def drag(self, name, start, end=None, *, reverse=False, shift=False):
+        screen = self.f.read(name).splitlines()
+        cols, rows = self.f.grid(name)
+        # Default sidebar, padding, title and footer. Positions are relative
+        # to the window's content, never global display or cursor coordinates.
+        cw = (self.width - 248) / cols
+        ch = (self.height - 73) // rows
+
+        def cell(text, last):
+            y, line = next((i, s) for i, s in enumerate(screen) if text in s)
+            prefix = line[:line.index(text)] + (text if last else "")
+            x = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in prefix)
+            require(y < rows and x <= cols, f"{name} output outside grid")
+            return 238 + (x + (-0.32 if last else 0.32)) * cw, 46 + (y + 0.5) * ch
+
+        a, b = cell(start, False), cell(end or start, True)
+        if reverse:
+            a, b = b, a
+        for i in range(13):
+            x, y = (p + (q - p) * i / 12 for p, q in zip(a, b))
+            self.step("point", 1 if i == 0 else 2 if i == 12 else 6, x, y, int(shift))
+            time.sleep(0.018)
+
+    def copy(self, name, start, end=None, *, reverse=False, shift=False, expected=None):
+        if self.clipboard:
+            # Fresh marker on every operation. A previous successful copy cannot pass.
+            sp.run(["pbcopy"], env=self.f.env, input=b"before-drag", check=True, timeout=5)
+        self.drag(name, start, end, reverse=reverse, shift=shift)
+        if name == "codex" and not shift:
+            wait(lambda: "copy ·" in self.f.read(name), "Codex did not retain mouse selection")
+        if self.clipboard:
+            if name != "pi":
+                self.key("c", True)
+            wanted = expected or start
+            try:
+                wait(lambda: self.f.run("pbpaste") == wanted,
+                     f"{name} clipboard mismatch after {start!r} drag", 5)
+            except TimeoutError:
+                actual = self.f.run("pbpaste")
+                mismatch = next((i for i, (a, b) in enumerate(zip(wanted, actual)) if a != b),
+                                min(len(wanted), len(actual)))
+                print(f"{name} expected {len(wanted)} chars, got {len(actual)}, "
+                      f"first difference at offset {mismatch}", flush=True)
+                raise
+            print(f"PASS Mac {name} exact copy ({len(wanted)} characters)", flush=True)
+        elif name == "codex" and not shift:
+            self.key("\x1b")
+        if name == "codex" and not shift:
+            wait(lambda: "copy ·" not in self.f.read(name), "Codex selection did not clear")
+
+    def paste(self, name, expected):
+        turn = self.f.get(name).get("turn")
+        lines = expected.splitlines()
+        before = self.f.read(name)
+        self.key("v", True)
+        wait(lambda: self.f.read(name).count(lines[-1]) > before.count(lines[-1]), f"{name} paste")
+        time.sleep(0.2)
+        after = self.f.read(name)
+        require(all(after.count(line) == before.count(line) + 1 for line in lines),
+                f"{name} incomplete or duplicate paste")
+        require(self.f.get(name).get("turn") == turn, f"{name} paste was submitted")
+
+    def check(self):
+        with sp.Popen([self.binary, "--socket", self.f.socket], env=self.f.env, cwd=self.f.root,
+                      stdin=sp.PIPE, stdout=sp.PIPE, text=True) as self.proc:
+            try:
+                self.width, self.height = wait(lambda: self.step("window"), "AppKit window")
+                # The first window precedes the async catalog snapshot.
+                time.sleep(0.5)
+                self.exercise()
+                print("close", file=self.proc.stdin, flush=True)
+                require(self.proc.wait(timeout=6) == 0, "Mac GUI close")
+            finally:
+                if self.proc.poll() is None:
+                    self.proc.terminate()
+        require(self.f.identities() == self.f.original, "Terminals changed after GUI close")
+
+    def exercise(self):
+        self.select("shell")
+        if self.clipboard:
+            self.copy("shell", "SHELL_" + LINE)
+            self.paste("shell", "SHELL_" + LINE)
+        self.select("codex")
+        original = self.f.grid("codex")
+        self.key("=", True)
+        wait(lambda: self.f.grid("codex")[0] < original[0], "Mac zoom")
+        self.key("0", True)
+        wait(lambda: self.f.grid("codex") == original, "Mac zoom reset")
+        self.key("4")
+        wait(lambda: "nextXY4" in self.f.read("codex"), "Codex GUI typing")
+        first, last = "CODEX_" + LINE, "second_line_456"
+        self.copy("codex", first, shift=True)
+        self.copy("codex", last)
+        self.key("f", True)
+        time.sleep(0.25)
+        self.copy("codex", last, reverse=True)
+        for reverse in (False, True):
+            self.copy("codex", first, last, reverse=reverse, expected=f"{first}\n{CODE}\n{last}")
+        if self.clipboard:
+            self.paste("codex", f"{first}\n{CODE}\n{last}")
+        print("PASS Mac Codex zoom, Shift to plain drag, Find, forward and backward selection", flush=True)
+        self.select("pi")
+        self.key("4")
+        wait(lambda: "nextXY4" in self.f.read("pi"), "Pi GUI typing")
+        if self.clipboard:
+            self.copy("pi", "PI_" + LINE)
+            self.paste("pi", "PI_" + LINE)
+        self.select("codex")
+        require("codexDraft中文🐈" in self.f.read("codex"), "Codex draft on return")
+        print("PASS Mac Pi input, switch and draft persistence", flush=True)
+        print(("PASS" if self.clipboard else "NOT RUN") + " system clipboard (shell, Codex, Pi)")
+
+
+def build(folder, binding):
+    # Keep the test driver out of the usual binary, even on an interrupted build.
+    project = Path(__file__).resolve().parents[1]
+    for name in ("src", "assets"):
+        (folder / name).symlink_to(project / name)
+    shutil.copyfile(project / "Cargo.lock", folder / "Cargo.lock")
+    name = "herdrlet-agent-check"
+    manifest = folder / "Cargo.toml"
+    toml = (project / "Cargo.toml").read_text()
+    toml += f'\n[[bin]]\nname = "{name}"\npath = "src/main.rs"\n'
+    if binding:
+        toml += '\n[patch."https://github.com/minifish-org/nsh-ghostty"]\n'
+        toml += 'nsh-ghostty = {path = ' + json.dumps(str(binding.resolve())) + '}\n'
+    manifest.write_text(toml)
+    target = Path(os.environ.get("CARGO_TARGET_DIR", project / "target")).resolve()
+    common = ["--manifest-path", manifest, "--target-dir", target, "--bin", name]
+    metadata = json.loads(sp.check_output([
+        "cargo", "metadata", "--manifest-path", manifest, "--format-version", "1",
+        "--offline" if binding else "--locked", "--filter-platform", "aarch64-apple-darwin",
+    ], cwd=project))
+    dep, = [p for p in metadata["packages"] if p["name"] == "nsh-ghostty"]
+    # When run as a root crate two different checkouts have the same Cargo
+    # fingerprint. A shared target can run newer tests against an older pin.
+    if binding:
+        require(Path(dep["manifest_path"]).parent.samefile(binding), "Binding override was ignored")
+        binding_target = binding.resolve() / "target"
+    else:
+        require((dep["source"] or "").startswith("git+https://github.com/minifish-org/nsh-ghostty?rev="),
+                "Expected the locked Git binding")
+        binding_target = target / "binding-tests" / dep["source"].rsplit("#", 1)[-1]
+    print("Testing", dep["id"], flush=True)
+    sp.run(["cargo", "test", "--locked", "--manifest-path", dep["manifest_path"],
+            "--target-dir", binding_target], cwd=project, check=True)
+    sp.run(["cargo", "build", *common, "--locked", "--no-default-features", "--features", "tui"],
+           cwd=project, check=True)
+    tui = shutil.copy2(target / "debug" / name, folder / "tui")
+    driver = folder / "window.o"
+    sp.run(["xcrun", "clang", "-Wall", "-Werror", "-fobjc-arc", "-c", "scripts/agent-window.m",
+            "-o", driver], cwd=project, check=True)
+    sp.run(["cargo", "rustc", *common, "--locked", "--", "-C", f"link-arg={driver}"],
+           cwd=project, check=True)
+    return tui, shutil.copy2(target / "debug" / name, folder / "gui")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binding", type=Path, help="check a local nsh-ghostty checkout offline")
+    parser.add_argument("--disposable-desktop", action="store_true",
+                        help="only on a disposable Mac login! Replaces the system clipboard")
+    args = parser.parse_args()
+    for tool in ("hc", "codex", "pi", "tmux", "xcrun"):
+        require(shutil.which(tool), f"NOT RUN missing {tool}")
+    if args.binding:
+        require((args.binding / "Cargo.toml").is_file(), "Missing binding checkout")
+    with tempfile.TemporaryDirectory(prefix="herdr-build-") as build_root:
+        tui, gui = build(Path(build_root), args.binding)
+        with tempfile.TemporaryDirectory(prefix="herdr-agents-", dir="/tmp") as home:
+            fixture = Fixture(Path(home))
+            try:
+                fixture.start()
+                Tui(fixture, tui).check()
+                Mac(fixture, gui, args.disposable_desktop).check()
+            finally:
+                fixture.stop()
+
+
+if __name__ == "__main__":
+    main()

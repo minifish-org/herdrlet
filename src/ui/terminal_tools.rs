@@ -35,6 +35,10 @@ pub(super) fn tui_keys(panel: View, terminal: ComponentRef<GhosttyTerminal>) -> 
             ..Default::default()
         };
         for (stroke, key) in [
+            // NSH 0.10 selects the hidden field on Enter, but its TUI
+            // doesn't implement InsertText(""). The next typed character
+            // would be mistaken for the missing clear notification.
+            ("enter", "Enter"),
             ("shift+enter", "Enter"),
             ("alt+enter", "Enter"),
             ("alt+up", "ArrowUp"),
@@ -430,6 +434,7 @@ fn tui_keeps_terminal_focus_across_window_switches_and_modified_keys() {
     let mut screen = Terminal::new(TestBackend::new(60, 10)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut sent = false;
+    let mut next_line = false;
     loop {
         app.draw_terminal(&mut screen).unwrap();
         if !sent && screen.backend().cursor_visible() {
@@ -460,6 +465,7 @@ fn tui_keeps_terminal_focus_across_window_switches_and_modified_keys() {
                 "alt+ArrowUp",
                 "F2",
                 "z",
+                "Enter",
             ] {
                 app.handle(Input::Key {
                     key: stroke.rsplit('+').next().unwrap().into(),
@@ -475,7 +481,19 @@ fn tui_keeps_terminal_focus_across_window_switches_and_modified_keys() {
             .iter()
             .map(|c| c.symbol())
             .collect();
-        if output.trim() == r"\x1b[13;2ux\x1b[13;3uy\x1b[1;3A\x1b[Qz" {
+        let first = r"\x1b[13;2ux\x1b[13;3uy\x1b[1;3A\x1b[Qz\r";
+        if !next_line && output.trim() == first {
+            // Let the backend apply Enter's edits before typing the next command.
+            next_line = true;
+            for key in ["!", "p", "i"] {
+                app.handle(Input::Key {
+                    key: key.into(),
+                    modifiers: Default::default(),
+                    release: false,
+                });
+            }
+        }
+        if output.trim() == format!("{first}!pi") {
             break;
         }
         assert!(Instant::now() < deadline, "received {output:?}");

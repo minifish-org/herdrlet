@@ -74,6 +74,9 @@ if [ -n "$update_feed" ]; then
 fi
 
 cd "$(dirname "$0")/.."
+if [ "$mode" = --release ]; then
+    sh scripts/check-release.sh >&2
+fi
 . ./scripts/package-build-paths.sh
 version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'Expected a three-part version in Cargo.toml.'
