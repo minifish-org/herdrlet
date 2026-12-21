@@ -24,6 +24,13 @@ static void step(NSString *line) {
     if ([args[0] isEqual:@"window"]) {
         printf("%g %g\n", size.width, size.height);
         return;
+    } else if ([args[0] isEqual:@"find"]) {
+        NSTextView *editor = (id)window.firstResponder;
+        NSTextField *field = [editor isKindOfClass:NSTextView.class] ? (id)editor.delegate : nil;
+        BOOL focused = [field isKindOfClass:NSTextField.class] &&
+                       [field.placeholderAttributedString.string isEqual:@"Find in Terminal"];
+        puts(focused ? "yes" : "no");
+        return;
     } else if ([args[0] isEqual:@"key"] && args.count == 4) {
         NSString *text = args[2];
         NSEventModifierFlags flags = args[3].boolValue ? NSEventModifierFlagCommand : 0;
@@ -33,6 +40,24 @@ static void step(NSString *line) {
                 context:nil characters:text charactersIgnoringModifiers:text isARepeat:NO
                 keyCode:args[1].intValue];
             [NSApp sendEvent:event];
+        }
+    } else if ([args[0] isEqual:@"mark"] || [args[0] isEqual:@"commit"]) {
+        id<NSTextInputClient> editor = (id)window.firstResponder;
+        if (![editor conformsToProtocol:@protocol(NSTextInputClient)]) {
+            puts("no text editor");
+            return;
+        }
+        NSString *text = args.count == 2 ? args[1] : @"";
+        NSRange current = NSMakeRange(NSNotFound, 0);
+        if ([args[0] isEqual:@"mark"]) {
+            [editor setMarkedText:text selectedRange:NSMakeRange(text.length, 0)
+                 replacementRange:current];
+        } else {
+            [editor insertText:text replacementRange:current];
+        }
+        if ([editor hasMarkedText] != ([args[0] isEqual:@"mark"] && text.length > 0)) {
+            puts("unexpected marked text");
+            return;
         }
     } else if ([args[0] isEqual:@"point"] && args.count == 5) {
         NSPoint p = NSMakePoint(args[2].doubleValue, size.height - args[3].doubleValue);

@@ -160,9 +160,13 @@ class Tui:
         wait(lambda: self.f.grid(name)[0] < 112, f"TUI attaching {name}")
 
     def close(self):
+        self.tm("set-option", "-w", "-t", "trial", "remain-on-exit", "on")
         self.tm("send-keys", "-t", "trial", "F10")
-        wait(lambda: sp.run(["tmux", "-S", self.f.mux, "has-session", "-t", "trial"],
-                            env=self.f.env, stderr=sp.DEVNULL).returncode == 1, "F10 exit")
+        wait(lambda: self.tm("display", "-p", "-t", "trial", "#{pane_dead}").strip() == "1",
+             "F10 exit")
+        require(self.tm("display", "-p", "-t", "trial", "#{pane_dead_status}").strip() == "0",
+                "TUI did not exit successfully")
+        self.tm("kill-session", "-t", "trial")
         require(self.f.identities() == self.f.original, "Terminals changed after F10")
 
     def sample(self, name):
@@ -236,8 +240,10 @@ class Tui:
             self.expect(name + "Draft中文🐈")
             self.expect("nextXY")
             require(other + "Draft" not in self.pane(), "Stale text crossed attachments")
+        self.send("\033[1;2Q")  # Shift+F2
+        wait(lambda: len(json.loads(self.f.hc("ls"))["terminals"]) == 4, "Shift+F2 new shell")
         self.close()
-        print("PASS TUI scroll, F2, resize, switch, F10 and reattach", flush=True)
+        print("PASS TUI scroll, F2, Shift+F2, resize, switch, F10 and reattach", flush=True)
 
 
 class Mac:
@@ -255,6 +261,8 @@ class Mac:
         reply = self.proc.stdout.readline().strip()
         if args[0] == "window":
             return None if reply == "waiting" else tuple(map(float, reply.split()))
+        if args[0] == "find":
+            return reply == "yes"
         require(reply == "ok", f"AppKit driver could not send {args[0]}")
 
     def key(self, char, cmd=False):
@@ -289,10 +297,33 @@ class Mac:
         a, b = cell(start, False), cell(end or start, True)
         if reverse:
             a, b = b, a
-        for i in range(13):
-            x, y = (p + (q - p) * i / 12 for p, q in zip(a, b))
-            self.step("point", 1 if i == 0 else 2 if i == 12 else 6, x, y, int(shift))
+        print(f"Mac {name} drag {cols}x{rows} shift={shift} reverse={reverse}", flush=True)
+        self.step("point", 1, *a, int(shift))
+        # Local selection must reach mouse-up even when the last movement
+        # stopped two cells short. Tracking programs receive the full drag.
+        local = name == "shell" or shift
+        for i in range(1, 12 if local else 13):
             time.sleep(0.018)
+            x, y = (p + (q - p) * i / 12 for p, q in zip(a, b))
+            self.step("point", 6, x, y, int(shift))
+        time.sleep(0.018)
+        self.step("point", 2, *b, int(shift))
+
+    def compose(self, name):
+        def suffix():
+            return [line.partition("nextXY")[2].rstrip()
+                    for line in self.f.read(name).splitlines() if "nextXY" in line]
+
+        self.key("4")
+        wait(lambda: suffix() == ["4"], f"{name} GUI typing")
+        # Drive AppKit's text input client, without changing the system input source.
+        for text in ("nih", "ni", "", "nihao"):
+            self.step("mark", text)
+            time.sleep(0.1)
+            require(suffix() == ["4"], f"{name} sent unconfirmed text")
+        self.step("commit", "你好")
+        wait(lambda: suffix() == ["4你好"], f"{name} Chinese commit")
+        print(f"PASS Mac {name} composition, cancel and commit", flush=True)
 
     def copy(self, name, start, end=None, *, reverse=False, shift=False, expected=None):
         if self.clipboard:
@@ -305,11 +336,16 @@ class Mac:
             if name != "pi":
                 self.key("c", True)
             wanted = expected or start
+
+            def read_clipboard():
+                # Do not translate line endings. Compare the exact clipboard string.
+                return sp.check_output(["pbpaste"], env=self.f.env, timeout=5).decode("utf-8")
+
             try:
-                wait(lambda: self.f.run("pbpaste") == wanted,
+                wait(lambda: read_clipboard() == wanted,
                      f"{name} clipboard mismatch after {start!r} drag", 5)
             except TimeoutError:
-                actual = self.f.run("pbpaste")
+                actual = read_clipboard()
                 mismatch = next((i for i, (a, b) in enumerate(zip(wanted, actual)) if a != b),
                                 min(len(wanted), len(actual)))
                 print(f"{name} expected {len(wanted)} chars, got {len(actual)}, "
@@ -331,7 +367,15 @@ class Mac:
         after = self.f.read(name)
         require(all(after.count(line) == before.count(line) + 1 for line in lines),
                 f"{name} incomplete or duplicate paste")
+        if name == "shell":
+            require(after.rstrip().endswith(expected), "Shell paste left the prompt")
+        else:
+            # Codex prefixes each visible input line with a left margin.
+            margin = next(s.partition("nextXY")[0] for s in before.splitlines() if "nextXY" in s)
+            draft = "nextXY4你好" + ("\n" + margin).join(lines)
+            require(draft in after, f"{name} paste changed the draft or indentation")
         require(self.f.get(name).get("turn") == turn, f"{name} paste was submitted")
+        print(f"PASS Mac {name} paste once without submitting", flush=True)
 
     def check(self):
         with sp.Popen([self.binary, "--socket", self.f.socket], env=self.f.env, cwd=self.f.root,
@@ -346,6 +390,10 @@ class Mac:
             finally:
                 if self.proc.poll() is None:
                     self.proc.terminate()
+                    try:
+                        self.proc.wait(timeout=3)
+                    except sp.TimeoutExpired:
+                        self.proc.kill()
         require(self.f.identities() == self.f.original, "Terminals changed after GUI close")
 
     def exercise(self):
@@ -359,27 +407,33 @@ class Mac:
         wait(lambda: self.f.grid("codex")[0] < original[0], "Mac zoom")
         self.key("0", True)
         wait(lambda: self.f.grid("codex") == original, "Mac zoom reset")
-        self.key("4")
-        wait(lambda: "nextXY4" in self.f.read("codex"), "Codex GUI typing")
+        self.compose("codex")
         first, last = "CODEX_" + LINE, "second_line_456"
         self.copy("codex", first, shift=True)
         self.copy("codex", last)
         self.key("f", True)
-        time.sleep(0.25)
+        wait(lambda: self.step("find"), "Find did not take keyboard focus")
         self.copy("codex", last, reverse=True)
+        require(not self.step("find"), "Find kept focus after the first drag")
         for reverse in (False, True):
             self.copy("codex", first, last, reverse=reverse, expected=f"{first}\n{CODE}\n{last}")
         if self.clipboard:
             self.paste("codex", f"{first}\n{CODE}\n{last}")
         print("PASS Mac Codex zoom, Shift to plain drag, Find, forward and backward selection", flush=True)
         self.select("pi")
-        self.key("4")
-        wait(lambda: "nextXY4" in self.f.read("pi"), "Pi GUI typing")
+        self.compose("pi")
         if self.clipboard:
             self.copy("pi", "PI_" + LINE)
             self.paste("pi", "PI_" + LINE)
         self.select("codex")
         require("codexDraft中文🐈" in self.f.read("codex"), "Codex draft on return")
+        # A draft in Core alone cannot prove the GUI switched its input route.
+        self.key("4")
+        tail = last if self.clipboard else "nextXY4你好"
+        wait(lambda: tail + "4" in self.f.read("codex"), "Codex input on return")
+        pi_tail = "nextXY4你好" + ("PI_" + LINE if self.clipboard else "")
+        require(any(line.rstrip().endswith(pi_tail) for line in self.f.read("pi").splitlines()),
+                "Pi draft changed after switching to Codex")
         print("PASS Mac Pi input, switch and draft persistence", flush=True)
         print(("PASS" if self.clipboard else "NOT RUN") + " system clipboard (shell, Codex, Pi)")
 
@@ -415,8 +469,11 @@ def build(folder, binding):
                 "Expected the locked Git binding")
         binding_target = target / "binding-tests" / dep["source"].rsplit("#", 1)[-1]
     print("Testing", dep["id"], flush=True)
+    env = os.environ.copy()
+    if not binding:
+        env.update(CARGO_PROFILE_TEST_DEBUG="0", CARGO_INCREMENTAL="0")
     sp.run(["cargo", "test", "--locked", "--manifest-path", dep["manifest_path"],
-            "--target-dir", binding_target], cwd=project, check=True)
+            "--target-dir", binding_target], cwd=project, env=env, check=True)
     sp.run(["cargo", "build", *common, "--locked", "--no-default-features", "--features", "tui"],
            cwd=project, check=True)
     tui = shutil.copy2(target / "debug" / name, folder / "tui")
