@@ -161,7 +161,7 @@ See [iPhone and iPad validation](docs/integration.md#iphone-and-ipad-acceptance)
 
 Open an [issue](https://github.com/minifish-org/herdrlet/issues) with your OS, interface (GUI, TUI, or iOS), `hc --version`, and steps to reproduce. Remove SSH addresses, credentials, and private terminal output from logs and screenshots.
 
-[AGENTS.md](AGENTS.md) documents the architecture and acceptance criteria. [Integration and validation](docs/integration.md) lists dependency revisions, checks, and an isolated Herdr Core demo. [Releasing](docs/releasing.md) covers packaging for maintainers.
+[AGENTS.md](AGENTS.md) documents the architecture and acceptance criteria. Run the [Codex and Pi experience checks](docs/agent-checks.md) on every change and before release. [Integration and validation](docs/integration.md) lists dependency revisions, checks, and an isolated Herdr Core demo. [Releasing](docs/releasing.md) covers packaging for maintainers.
 
 ## License
 

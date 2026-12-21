@@ -30,7 +30,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 | Upstream | Pin | License |
 | --- | --- | --- |
 | NSH Rust APIs, AppKit, UIKit, GTK, and ratatui backends | [0.10.0](https://github.com/longbridge/nsh/releases/tag/v0.10.0) from crates.io, [`292a348`](https://github.com/longbridge/nsh/tree/292a3489fbffc1002c8f6b70df44212d704f5316) | Apache-2.0 |
-| nsh-ghostty | [Herdrlet binding, `4dbd342`](https://github.com/minifish-org/nsh-ghostty/tree/4dbd3424328f54f9090f0d3f9251eac8b4e776ea) | Apache-2.0 |
+| nsh-ghostty | [Herdrlet binding, `25041a3`](https://github.com/minifish-org/nsh-ghostty/tree/25041a3052881c6e5ef28216f49712907ea9988a) | Apache-2.0 |
 | libghostty-vt | [1.0.1, `108cacb`](https://github.com/ghostty-org/ghostty/tree/108cacb17ed8990840cd14abfce43d8ed8503ca1) via the `ghostty-vt` and `ghostty-vt-sys` 0.9.0 Rust bindings | MIT upstream, Apache-2.0 bindings |
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
 | Mac clipboard and Option flags | objc2 0.6.5, objc2-foundation and objc2-app-kit 0.3.2, block2 0.6.2, libc 0.2.191 | MIT for objc2, Foundation and block2, Zlib or Apache-2.0 or MIT for AppKit, MIT or Apache-2.0 for libc |
@@ -204,7 +204,7 @@ The updater and mobile SSH client now share `curve25519-dalek` 5.1.0, removing 4
 
 Use `cargo tree --locked --all-features -i nsh-core` in Herdrlet to check that the binding and platform backends resolve the same NSH types.
 
-Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `4dbd342`.
+Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `25041a3`.
 
 ```sh
 cargo fmt --all -- --check
@@ -213,9 +213,11 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-The pinned binding passed 21 unit tests and 15 public component tests on Apple Silicon. They cover desktop focus, the handoff from local selection to application mouse tracking, Command-C encoding, split OSC 52 writes, a mid-redraw history clear, mouse tracking in the cell widget, composition and automatic replies. Herdrlet's `scrollbar_leaves_the_last_column_and_next_row_intact` test checks rendered cells with the NSH TUI backend.
+The pinned binding passed 21 unit tests and 16 public component tests on Apple Silicon. They cover desktop focus, the handoff from local selection to application mouse tracking, Command-C encoding, split OSC 52 writes, a mid-redraw history clear, mouse tracking in the cell widget, composition and automatic replies. Herdrlet's `scrollbar_leaves_the_last_column_and_next_row_intact` test checks rendered cells with the NSH TUI backend.
 
-The [agent checks](agent-checks.md) send a drag over `SHELL_SAMPLE 中文文本 END` and a Shift-drag over the corresponding Codex output. The last movement stops two cells before mouse-up. On `f3b6e6c` both local selections ended in ` E`. Ghostty's release event ends the gesture without updating its selection. The binding now applies the final cell through Ghostty's drag event first. Program-owned drags still send exactly one release to the application.
+The [agent checks](agent-checks.md) send a drag over `SHELL_SAMPLE 中文文本 END` and a Shift-drag over the corresponding Codex output. The last movement stops two cells before mouse-up. On `f3b6e6c` both local selections ended in ` E`. Ghostty's release event ends the gesture without updating its selection. The binding now applies the final cell through Ghostty's drag event first.
+
+With local selection fixed, ordinary Codex drags still copied only `second_line_45` from `second_line_456` when the last movement stopped one cell short. For application mouse tracking, the binding reports motion to a new final cell before sending one release. A click within the same cell sends no extra motion. Keep the movement and release coordinates distinct in this regression.
 
 | Environment | 0.1.4 baseline with isolated Core 0.1.23 |
 | --- | --- |

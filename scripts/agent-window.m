@@ -42,11 +42,12 @@ static void step(NSString *line) {
             [NSApp sendEvent:event];
         }
     } else if ([args[0] isEqual:@"mark"] || [args[0] isEqual:@"commit"]) {
-        id<NSTextInputClient> editor = (id)window.firstResponder;
-        if (![editor conformsToProtocol:@protocol(NSTextInputClient)]) {
+        NSResponder *responder = window.firstResponder;
+        if (![responder conformsToProtocol:@protocol(NSTextInputClient)]) {
             puts("no text editor");
             return;
         }
+        id<NSTextInputClient> editor = (id)responder;
         NSString *text = args.count == 2 ? args[1] : @"";
         NSRange current = NSMakeRange(NSNotFound, 0);
         if ([args[0] isEqual:@"mark"]) {

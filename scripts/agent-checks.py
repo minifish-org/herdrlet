@@ -352,10 +352,9 @@ class Mac:
             a, b = b, a
         print(f"Mac {name} drag {cols}x{rows} shift={shift} reverse={reverse}", flush=True)
         self.step("point", 1, *a, int(shift))
-        # Local selection must reach mouse-up even when the last movement
-        # stopped two cells short. Tracking programs receive the full drag.
-        local = name == "shell" or shift
-        for i in range(1, 12 if local else 13):
+        # Exercise a release beyond the last movement. Both local selection
+        # and programs that finalize on mouse-up need the full range.
+        for i in range(1, 12):
             time.sleep(0.018)
             x, y = (p + (q - p) * i / 12 for p, q in zip(a, b))
             self.step("point", 6, x, y, int(shift))
