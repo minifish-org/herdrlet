@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import subprocess as sp
@@ -234,7 +235,9 @@ class Tui:
         text = name.upper() + "_" + LINE
         row, line = next((y, s) for y, s in enumerate(self.pane().splitlines(), 1) if text in s)
         start = columns(line.partition(text)[0]) + 1
-        end = start + columns(text) - 1
+        # With the same reports in hc attach, Codex excludes the right
+        # boundary. Pi includes the last cell under the pointer.
+        end = start + columns(text) - (0 if name == "codex" else 1)
         if self.f.clipboard:
             self.f.reset_clipboard()
         # SGR mouse reports in the outer terminal's one-based cell coordinates.
@@ -244,6 +247,11 @@ class Tui:
             time.sleep(0.05)
         if name == "codex":
             self.expect("copy ·")
+            # Check the highlighted text even on a personal Mac. The prompt
+            # also appears when the last character is outside the selection.
+            selected = re.compile(r"\x1b\[[\d;:]*m" + re.escape(text) + r"\x1b\[")
+            wait(lambda: selected.search(self.tm("capture-pane", "-ep", "-t", "trial")),
+                 "Codex did not highlight the complete sample", 3)
             self.send("\x03" if self.f.clipboard else "\x1b")
             wait(lambda: "copy ·" not in self.pane(), "TUI Codex selection did not clear")
         if self.f.clipboard:
@@ -345,7 +353,10 @@ class Mac:
             prefix = line[:line.index(text)] + (text if last else "")
             x = columns(prefix)
             require(y < rows and x <= cols, f"{name} output outside grid")
-            return 238 + (x + (-0.32 if last else 0.32)) * cw, 46 + (y + 0.5) * ch
+            # Only a Codex-owned selection ends at the next cell. Keep
+            # this CLI-specific choice out of the terminal binding.
+            inclusive = last and (name != "codex" or shift)
+            return 238 + (x + (-0.32 if inclusive else 0.32)) * cw, 46 + (y + 0.5) * ch
 
         a, b = cell(start, False), cell(end or start, True)
         if reverse:

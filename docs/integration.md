@@ -217,7 +217,7 @@ The pinned binding passed 21 unit tests and 16 public component tests on Apple S
 
 The [agent checks](agent-checks.md) send a drag over `SHELL_SAMPLE 中文文本 END` and a Shift-drag over the corresponding Codex output. The last movement stops two cells before mouse-up. On `f3b6e6c` both local selections ended in ` E`. Ghostty's release event ends the gesture without updating its selection. The binding now applies the final cell through Ghostty's drag event first.
 
-With local selection fixed, ordinary Codex drags still copied only `second_line_45` from `second_line_456` when the last movement stopped one cell short. For application mouse tracking, the binding reports motion to a new final cell before sending one release. A click within the same cell sends no extra motion. Keep the movement and release coordinates distinct in this regression.
+For ordinary Codex drags, compare the same mouse reports under `hc attach`. On Codex 0.179.0-alpha.5 the right boundary is exclusive. A drag between columns 5 and 19 of `    second_line_456` highlights `second_line_45` in both clients. Dragging between 5 and 20 highlights all 15 characters, in either direction. The same boundary applies to Chinese text. Adding motion at mouse-up did not change that behavior. The test targets the boundary after the final character for Codex and the final cell for Pi and local Ghostty selection. Keep these CLI-specific expectations in the test.
 
 | Environment | 0.1.4 baseline with isolated Core 0.1.23 |
 | --- | --- |
