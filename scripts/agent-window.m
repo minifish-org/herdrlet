@@ -42,22 +42,30 @@ static void step(NSString *line) {
             [NSApp sendEvent:event];
         }
     } else if ([args[0] isEqual:@"mark"] || [args[0] isEqual:@"commit"]) {
-        NSResponder *responder = window.firstResponder;
-        if (![responder conformsToProtocol:@protocol(NSTextInputClient)]) {
-            puts("no text editor");
+        // NSH's focused field editor and text area both subclass NSTextView.
+        NSTextView *editor = (id)window.firstResponder;
+        if (![editor isKindOfClass:NSTextView.class]) {
+            printf("no text editor (first responder %s, key window %d)\n",
+                   NSStringFromClass(editor.class).UTF8String ?: "nil", window.keyWindow);
             return;
         }
-        id<NSTextInputClient> editor = (id)responder;
         NSString *text = args.count == 2 ? args[1] : @"";
         NSRange current = NSMakeRange(NSNotFound, 0);
-        if ([args[0] isEqual:@"mark"]) {
+        BOOL marking = [args[0] isEqual:@"mark"];
+        if (marking) {
             [editor setMarkedText:text selectedRange:NSMakeRange(text.length, 0)
                  replacementRange:current];
+            // Match NSH's test_compose. Empty preedit still needs an explicit
+            // end of composition on AppKit even after removing the text.
+            if (text.length == 0) [editor unmarkText];
         } else {
             [editor insertText:text replacementRange:current];
         }
-        if ([editor hasMarkedText] != ([args[0] isEqual:@"mark"] && text.length > 0)) {
-            puts("unexpected marked text");
+        NSUInteger expected = marking ? text.length : 0;
+        if (editor.hasMarkedText != (expected > 0) || editor.markedRange.length != expected) {
+            printf("%s expected %lu marked, got %lu (hasMarkedText %d)\n",
+                   NSStringFromClass(editor.class).UTF8String, (unsigned long)expected,
+                   (unsigned long)editor.markedRange.length, editor.hasMarkedText);
             return;
         }
     } else if ([args[0] isEqual:@"point"] && args.count == 5) {

@@ -324,7 +324,7 @@ class Mac:
             return None if reply == "waiting" else tuple(map(float, reply.split()))
         if args[0] == "find":
             return reply == "yes"
-        require(reply == "ok", f"AppKit driver could not send {args[0]}")
+        require(reply == "ok", f"AppKit driver could not send {args[0]} ({reply!r})")
 
     def key(self, char, cmd=False):
         codes = {"1": 18, "2": 19, "3": 20, "4": 21, "=": 24, "0": 29,
