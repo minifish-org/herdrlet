@@ -307,4 +307,73 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+
+    #[test]
+    fn tui_drag_in_a_single_frame_reaches_the_program_inside_scroll_views() {
+        use nsh_platform_tui::{Input, MouseButton::Left, MouseInput, MouseKind::*};
+        use std::sync::Mutex;
+
+        static INPUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+        #[component]
+        fn TrackingPane() -> impl IntoElement {
+            let terminal = component_ref::<GhosttyTerminal>();
+            // Like the main pane, this can scroll a replay larger than the window.
+            scroll().horizontal().h_full().child(
+                scroll().w(px(320.)).h(px(144.)).child(
+                    ghostty_terminal()
+                        .tui(true)
+                        .component_ref(&terminal)
+                        .w(px(320.))
+                        .h(px(144.))
+                        .on_resize(move |_: &GhosttyTerminalEvent| {
+                            terminal
+                                .api::<GhosttyTerminalApi>()
+                                .unwrap()
+                                .write_bytes(b"\x1b[?1002h\x1b[?1006hREADY");
+                        })
+                        .on_input(|bytes: &Vec<u8>| INPUT.lock().unwrap().extend(bytes)),
+                ),
+            )
+        }
+
+        let mut options = AppOptions::default();
+        options.cells = CellSize::new(px(TUI_CELL_WIDTH), px(LINE_HEIGHT)).unwrap();
+        let mut app = AppView::new(options);
+        app.load(App::Rust(Root::of::<TrackingPane>())).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.draw_terminal(&mut terminal).unwrap();
+            if terminal.backend().buffer()[(0, 0)].symbol() == "R" {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{:?}",
+                terminal.backend().buffer()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // All four reports can arrive before the next draw acknowledges the press.
+        for (kind, column) in [(Down(Left), 19), (Move, 11), (Move, 4), (Up(Left), 3)] {
+            let mut event = MouseInput::default();
+            event.kind = kind;
+            event.column = column;
+            app.handle(Input::Mouse(event));
+        }
+        loop {
+            app.draw_terminal(&mut terminal).unwrap();
+            let input = INPUT.lock().unwrap().clone();
+            if input.ends_with(b"m") || Instant::now() > deadline {
+                assert_eq!(
+                    String::from_utf8(input).unwrap(),
+                    "\x1b[<0;20;1M\x1b[<32;12;1M\x1b[<32;5;1M\x1b[<0;4;1m"
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }

@@ -33,6 +33,8 @@ Only the temporary manifest gets a path override. The runner checks the resolved
 
 ## What to verify
 
+The runner also mounts a mouse-tracking terminal inside the two scroll views used for replay. It sends a complete drag between draws and checks the exact bytes. A scroll view can otherwise end the drag at its first movement before the terminal takes focus.
+
 | Surface | Required observations |
 | --- | --- |
 | Binding | The real NSH desktop pointer path keeps focus. A plain drag replaces the Shift selection and its anchor. A tracking program receives one press, the actual movements and one release at the final cell. Test mouse-up beyond the last movement for both program and local selection. Clicking after a drag clears the old selection. Wide characters, wrapped lines, indentation, IME commit, bracketed paste and split OSC 52 writes survive redraws. |

@@ -524,6 +524,9 @@ def build(folder, binding):
         env.update(CARGO_PROFILE_TEST_DEBUG="0", CARGO_INCREMENTAL="0")
     sp.run(["cargo", "test", "--locked", "--manifest-path", dep["manifest_path"],
             "--target-dir", binding_target], cwd=project, env=env, check=True)
+    # Use the same dependency override for the consumer's real NSH TUI backend.
+    sp.run(["cargo", "test", *common, "--locked", "--no-default-features", "--features", "tui",
+            "tui::tests::"], cwd=project, check=True)
     sp.run(["cargo", "build", *common, "--locked", "--no-default-features", "--features", "tui"],
            cwd=project, check=True)
     tui = shutil.copy2(target / "debug" / name, folder / "tui")

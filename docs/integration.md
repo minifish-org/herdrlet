@@ -30,7 +30,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 | Upstream | Pin | License |
 | --- | --- | --- |
 | NSH Rust APIs, AppKit, UIKit, GTK, and ratatui backends | [0.10.0](https://github.com/longbridge/nsh/releases/tag/v0.10.0) from crates.io, [`292a348`](https://github.com/longbridge/nsh/tree/292a3489fbffc1002c8f6b70df44212d704f5316) | Apache-2.0 |
-| nsh-ghostty | [Herdrlet binding, `5707117`](https://github.com/minifish-org/nsh-ghostty/tree/5707117addcc7e7153200bede1e5541e6e76d4c4) | Apache-2.0 |
+| nsh-ghostty | [Herdrlet binding, `f068a97`](https://github.com/minifish-org/nsh-ghostty/tree/f068a970125ff92d608fbf0940e0e4f709e9cb0a) | Apache-2.0 |
 | libghostty-vt | [1.0.1, `108cacb`](https://github.com/ghostty-org/ghostty/tree/108cacb17ed8990840cd14abfce43d8ed8503ca1) via the `ghostty-vt` and `ghostty-vt-sys` 0.9.0 Rust bindings | MIT upstream, Apache-2.0 bindings |
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
 | Mac clipboard and Option flags | objc2 0.6.5, objc2-foundation and objc2-app-kit 0.3.2, block2 0.6.2, libc 0.2.191 | MIT for objc2, Foundation and block2, Zlib or Apache-2.0 or MIT for AppKit, MIT or Apache-2.0 for libc |
@@ -204,7 +204,7 @@ The updater and mobile SSH client now share `curve25519-dalek` 5.1.0, removing 4
 
 Use `cargo tree --locked --all-features -i nsh-core` in Herdrlet to check that the binding and platform backends resolve the same NSH types.
 
-Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `5707117`.
+Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `f068a97`.
 
 ```sh
 cargo fmt --all -- --check
@@ -214,6 +214,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 The pinned binding passed 21 unit tests and 16 public component tests on Apple Silicon. They cover desktop focus, the handoff from local selection to application mouse tracking, Command-C encoding, split OSC 52 writes, a mid-redraw history clear, mouse tracking in the cell widget, composition and automatic replies. Herdrlet's `scrollbar_leaves_the_last_column_and_next_row_intact` test checks rendered cells with the NSH TUI backend.
+
+Run `cargo test --locked --no-default-features --features tui tui_drag_in_a_single_frame` to reproduce a fast drag in a terminal inside two scroll views. On binding `5707117` the first move could start a parent scroll before the next draw acknowledged the terminal's responder claim. The program saw a press at column 20 and a release at 12. With NSH pan activation on the tracking layer, it receives the press at 20, movements at 12 and 5, and one release at 4. The agent checks run this test with both the locked binding and a local override.
 
 The [agent checks](agent-checks.md) send a drag over `SHELL_SAMPLE 中文文本 END` and a Shift-drag over the corresponding Codex output. The last movement stops two cells before mouse-up. On `f3b6e6c` both local selections ended in ` E`. Ghostty's release event ends the gesture without updating its selection. The binding now applies the final cell through Ghostty's drag event first.
 
