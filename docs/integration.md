@@ -50,7 +50,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 
 ## Checks
 
-Run the [Codex and Pi core experience checks](agent-checks.md) on every change. The native window, real agents, binding and artifact checks have separate results.
+For terminal changes, use the relevant [Shell, Codex and Pi checks](agent-checks.md). Common local Rust checks are listed below.
 
 ```sh
 cargo fmt --all -- --check
@@ -60,7 +60,7 @@ cargo build --locked
 cargo build --locked --no-default-features --features tui
 ```
 
-The GitHub Actions workflow defines these checks for Apple Silicon macOS and Linux ARM64. It also builds the default desktop and the standalone TUI.
+GitHub Actions runs Linux ARM64 checks on changes to main and pull requests. Mac checks are available through **Actions → CI → Run workflow**. Tags do not trigger CI.
 
 ### Automatic terminal names
 

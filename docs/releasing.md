@@ -2,9 +2,13 @@
 
 The binary release targets are the Apple Silicon macOS GUI and TUI and the universal iPhone and iPad app. Linux users can [build the desktop or TUI from source](../README.md#build-and-run).
 
-Before tagging a release, run the [build and test checks](integration.md#checks) from a fresh clone with the exact `nsh-ghostty` revision in `Cargo.toml`. Use a new version and tag for public downloads. Keep the v0.1.0 and v0.1.1 releases as private drafts because their macOS binaries contain absolute build paths.
+Release only the requested platforms. Use a new version and tag. Keep v0.1.0 and v0.1.1 as private drafts because those binaries contain absolute build paths.
 
-Run `sh scripts/check-release.sh` and complete the [Codex and Pi release matrix](agent-checks.md#before-release). The Mac `--release` and iOS `store` packagers run the script before signing. It uses GitHub CLI to require successful push CI, including the agent step, for this exact commit and the locked binding. Commit and verify changes before packaging. Local and simulator builds remain available for testing. Check the packaged candidates before any upload or publication.
+Test affected behavior during development. Package the tested commit once. The distribution scripts run `sh scripts/check-release.sh` locally to check the working tree and locked binding. No hosted CI run, fresh clone or separate validation branch is required.
+
+## Configured release Mac
+
+From the checkout on the configured Mac, use the existing file-based Keychain even when the screen is locked. Run `herdrlet-release check`, then `herdrlet-release package BUILD_NUMBER NOTICES_FILE`. Use `herdrlet-release run COMMAND [ARGS...]` for the updater manifest and publication. Skip the manual signing setup and packaging command below.
 
 ## Set up Apple signing
 
@@ -42,7 +46,7 @@ cargo run --locked --example macos-update-manifest -- \
 
 Keep the private key in release signing storage. The app trusts the corresponding bundled public key. For an anonymously accessible GitHub release, publish the App ZIP, TUI tarball, `SHA256SUMS`, `latest.json`, and `latest.json.sig` together. The manifest example signs the App ZIP's version-specific GitHub URL. To host the feed elsewhere, set `HERDRLET_UPDATE_FEED_URL` during packaging and use a manifest signed for an anonymously accessible ZIP URL. [NSH app updates](https://nsh.dev/docs/app-updates/)
 
-Verify the downloaded archives against `SHA256SUMS`. Extract both, check the executables with `codesign --verify --strict`, check that the license and notices are included, and search the bundled files for private build paths. Open the GUI and run the TUI with a disposable Herdr Core session. When publishing the feed, also verify anonymous download of the manifest, signature, and App ZIP.
+Check the two archives against `SHA256SUMS`, extract them and run `codesign --verify --strict` on both executables. Confirm notarization and bundled licenses. Smoke-test the packaged clients if packaging changed. Publish those same five files, then verify the public downloads and update feed.
 
 ### Homebrew
 

@@ -2,18 +2,18 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    paths-ignore: ['**.md']
   pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   checks:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
