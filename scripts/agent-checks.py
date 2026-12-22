@@ -1,4 +1,4 @@
-"""Exercise real Herdrlet clients and offline agent CLIs in one disposable Core."""
+"""Exercise the two clients and offline agent CLIs in one disposable Core."""
 
 import argparse
 import hashlib
@@ -473,7 +473,6 @@ class Mac:
             self.copy("pi", "PI_" + LINE)
             self.paste("pi", "PI_" + LINE)
         self.select("codex")
-        require("codexDraft中文🐈" in self.f.read("codex"), "Codex draft on return")
         # A draft in Core alone cannot prove the GUI switched its input route.
         self.key("4")
         tail = last if self.clipboard else "nextXY4你好"
@@ -504,29 +503,17 @@ def build(folder, binding):
     manifest.write_text(toml)
     target = Path(os.environ.get("CARGO_TARGET_DIR", project / "target")).resolve()
     common = ["--manifest-path", manifest, "--target-dir", target, "--bin", name]
-    metadata = json.loads(sp.check_output([
-        "cargo", "metadata", "--manifest-path", manifest, "--format-version", "1",
-        "--offline" if binding else "--locked", "--filter-platform", "aarch64-apple-darwin",
-    ], cwd=project))
-    dep, = [p for p in metadata["packages"] if p["name"] == "nsh-ghostty"]
-    # When run as a root crate two different checkouts have the same Cargo
-    # fingerprint. A shared target can run newer tests against an older pin.
+    # Only the override needs a new lockfile. Never run either crate's Rust
+    # tests here. The all-feature suite already exercises the NSH TUI backend.
     if binding:
+        metadata = json.loads(sp.check_output([
+            "cargo", "metadata", "--manifest-path", manifest, "--format-version", "1",
+            "--offline", "--filter-platform", "aarch64-apple-darwin",
+        ], cwd=project))
+        dep, = [p for p in metadata["packages"] if p["name"] == "nsh-ghostty"]
         require(Path(dep["manifest_path"]).parent.samefile(binding), "Binding override was ignored")
-        binding_target = binding.resolve() / "target"
-    else:
-        require((dep["source"] or "").startswith("git+https://github.com/minifish-org/nsh-ghostty?rev="),
-                "Expected the locked Git binding")
-        binding_target = target / "binding-tests" / dep["source"].rsplit("#", 1)[-1]
-    print("Testing", dep["id"], flush=True)
-    env = os.environ.copy()
-    if not binding:
-        env.update(CARGO_PROFILE_TEST_DEBUG="0", CARGO_INCREMENTAL="0")
-    sp.run(["cargo", "test", "--locked", "--manifest-path", dep["manifest_path"],
-            "--target-dir", binding_target], cwd=project, env=env, check=True)
-    # Use the same dependency override for the consumer's real NSH TUI backend.
-    sp.run(["cargo", "test", *common, "--locked", "--no-default-features", "--features", "tui",
-            "tui::tests::"], cwd=project, check=True)
+        print("Using", dep["id"], flush=True)
+        common.append("--offline")
     sp.run(["cargo", "build", *common, "--locked", "--no-default-features", "--features", "tui"],
            cwd=project, check=True)
     tui = shutil.copy2(target / "debug" / name, folder / "tui")

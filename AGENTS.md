@@ -12,11 +12,11 @@ A lightweight native client for Herdr Core. Keep it independent, terminal-first 
 
 ## Development
 
-- Test what changed locally. Add a regression case for a bug. For Rust changes, run the relevant locked tests, formatting and Clippy. Documentation changes need no app rebuild.
-- For terminal behavior, use the relevant [Shell, Codex and Pi checks](docs/agent-checks.md). Exercise affected clients once with a disposable Core and synthetic data. Never touch personal sessions or the personal clipboard. Report failures and untested cases honestly.
-- macOS CI is manual. Reuse results for unchanged inputs. No repeated test matrix on push, tag or release.
+- Test each case once per change. For Rust, run [formatting, Clippy and locked tests](docs/integration.md#checks). Choose a focused filter or the full all-feature suite. Do not repeat it under default or TUI features. Add a regression case for a bug. Documentation changes need no app rebuild.
+- For terminal behavior, use the relevant [Shell, Codex and Pi checks](docs/agent-checks.md) once, locally or on a disposable Mac in manual CI. Use a private Core and synthetic data. Never touch personal sessions or the personal clipboard. Report failures and untested cases honestly.
+- Reuse passing results across commits, version bumps, tags and publication when the tested inputs are unchanged. Run binding tests in nsh-ghostty only. Linux PR checks cover builds and linkage.
 
 ## Release
 
-- Publish only on request and only for the requested platforms. Follow [Releasing](docs/releasing.md). Package once, verify the signed files, then publish those bytes. No hosted CI wait or temporary QA branch is required.
+- Publish only on request and only for the requested platforms. Follow [Releasing](docs/releasing.md). Package once and publish the verified bytes. Resume failed uploads from those files. No test reruns, hosted CI wait or temporary QA branch.
 - On the Mac with `~/.local/bin/herdrlet-release` installed, use it for macOS GUI and TUI releases from `~/work/herdrlet`. Run `herdrlet-release check` for preflight, `herdrlet-release package BUILD_NUMBER NOTICES_FILE` to sign and notarize both packages, and `herdrlet-release run COMMAND [ARGS...]` for the remaining [release steps](docs/releasing.md#macos). The helper uses the file-based Keychain and supports a locked screen. Reuse the configured credentials without prompting for 1Password or Touch ID. If authentication fails, diagnose with `herdrlet-release check` before considering credential changes.

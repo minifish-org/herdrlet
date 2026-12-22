@@ -50,17 +50,23 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 
 ## Checks
 
-For terminal changes, use the relevant [Shell, Codex and Pi checks](agent-checks.md). Common local Rust checks are listed below.
+Run Rust checks during development. For a narrow change, add a test name filter to the last command. Use the full suite for shared changes. Each case runs once.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
-cargo build --locked
-cargo build --locked --no-default-features --features tui
 ```
 
-GitHub Actions runs Linux ARM64 checks on changes to main and pull requests. Mac checks are available through **Actions → CI → Run workflow**. Tags do not trigger CI.
+The suite includes the desktop, TUI and single-frame drag tests. Skip separate default and TUI test runs. If feature selection or linking changed, [build](../README.md#build-and-run) only the variants that the client checks did not already build.
+
+- For terminal behavior, choose one [Shell, Codex and Pi run](agent-checks.md). For Core or SSH changes, select the relevant [ignored test](#display-shared-sessions-and-input-2026-12-14). These are separate cases.
+- Linux ARM64 builds both clients and checks TUI linkage on source pull requests. Manual Mac CI runs only the client scenario with clipboard access. Pushes, tags and releases start no jobs.
+- Reuse results for unchanged inputs. If a check fails, fix the cause and run the affected case. Packaging and publication follow [Releasing](releasing.md).
+
+## Regression notes
+
+The following sections document specific bugs, fixtures and past results. Use a recipe only when it covers a gap in the checks above or helps reproduce a failure.
 
 ### Automatic terminal names
 
@@ -124,8 +130,7 @@ On an iPhone 17 simulator running iOS 27.2, XCUITest long-pressed the SSH fixtur
 Run the opt-in test with `hc` on PATH. It creates a private socket, HOME and state directory, checks input from two clients at different sizes, stale identities, resume, directory fallback and shared labels, and stops only its own Core.
 
 ```sh
-cargo test --locked --all-features core::live -- --ignored --nocapture
-sh ios/package.sh simulator
+cargo test --locked --all-features core::live::interactive_resume_resize_and_shared_labels -- --exact --ignored
 ```
 
 To repeat the visual check, start Codex in the disposable demo shell, leave a mixed Chinese and English draft unsubmitted, and change the system appearance. Open Find and close it with Escape. For a mobile test, connect only to a dedicated SSH fixture.
@@ -137,8 +142,7 @@ On macOS the default, all-feature and standalone TUI test runs passed 22, 25 and
 To repeat the mobile SSH test, use an isolated SSH server and a disposable Core. Create the shell with `hc run --bg --name mobile-fixture --no-parent -- /bin/sh -i` on that Core. The test account's command wrapper must write `HERDRLET_MOBILE_SSH_STDERR` to stderr and then run `exec hc connect` against the same Core. Export `HERDRLET_TEST_SSH_ADDRESS` (user@host:port), `HERDRLET_TEST_SSH_FINGERPRINT` (the server's SHA256 fingerprint) and `HERDRLET_TEST_SSH_KEY` (path to the disposable OpenSSH private key).
 
 ```sh
-cargo test --locked --all-features wire::mobile::tests::connects_to_real_herdr_core -- --ignored --nocapture
-cargo test --locked --no-default-features --features tui
+cargo test --locked --all-features wire::mobile::tests::connects_to_real_herdr_core -- --exact --ignored
 ```
 
 A local scheduling comparison on Apple M4 used the NSH headless debug build and 8,332,800 bytes of mixed ANSI output per run. All 390 input events reached the test process across six runs. The existing eight-event limit yielded 11.77–12.42 ms p95 from injected text to PTY receipt. Adding a 6 ms cap yielded 12.04–12.63 ms. The scheduling limit stayed unchanged. These measurements exclude native keyboard and display latency.
@@ -165,7 +169,7 @@ cargo run --locked -- --socket "$HC_SOCKET"
 cargo run --locked --no-default-features --features tui -- --socket "$HC_SOCKET"
 ```
 
-1. Open each terminal in turn. Type a word, insert a newline with Shift+Enter or Ctrl+J, then type another. In the TUI, check that F2 opens Codex warnings and Escape returns to the draft.
+1. Open each terminal in turn. Type a word, insert a newline with Shift+Enter or Ctrl+J, then type another.
 2. [Paste a screenshot](../README.md#paste-an-image) and type another word. Check for a Codex image marker or a separate, readable Pi path. Leave both drafts unsubmitted.
 3. Repeat over SSH from the Mac and iOS. On iOS use the key row for **⇧↵** and **Paste**. The native long-press menu handles text. Switch terminals or background the phone during a slow transfer and check that no path appears in the next attachment.
 
@@ -208,18 +212,9 @@ The updater and mobile SSH client now share `curve25519-dalek` 5.1.0, removing 4
 
 Use `cargo tree --locked --all-features -i nsh-core` in Herdrlet to check that the binding and platform backends resolve the same NSH types.
 
-Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `81d9c08`.
+When binding code changes, run [nsh-ghostty's checks](https://github.com/minifish-org/nsh-ghostty#build-and-test) once in its own checkout or manual workflow. Herdrlet tests its use of the binding. The `scrollbar_leaves_the_last_column_and_next_row_intact` and `true_color_survives_hover_and_live_appearance_changes` tests check the NSH TUI's rendered cells, including selection and a program-defined swatch.
 
-```sh
-cargo fmt --all -- --check
-cargo build --locked
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-```
-
-The pinned binding passed 23 unit tests and 16 public component tests on Apple Silicon. They cover desktop focus, the handoff from local selection to application mouse tracking, Command-C encoding, split OSC 52 writes, a mid-redraw history clear, mouse tracking in the cell widget, composition and automatic replies. Herdrlet's `scrollbar_leaves_the_last_column_and_next_row_intact` and `true_color_survives_hover_and_live_appearance_changes` tests check the NSH TUI's rendered cells, including selection and a program-defined swatch.
-
-Run `cargo test --locked --no-default-features --features tui tui_drag_in_a_single_frame` to reproduce a fast drag in a terminal inside two scroll views. On binding `5707117` the first move could start a parent scroll before the next draw acknowledged the terminal's responder claim. The program saw a press at column 20 and a release at 12. With NSH pan activation on the tracking layer, it receives the press at 20, movements at 12 and 5, and one release at 4. The agent checks run this test with both the locked binding and a local override.
+The all-feature suite includes `tui_drag_in_a_single_frame_reaches_the_program_inside_scroll_views`. On binding `5707117` the first move could start a parent scroll before the next draw acknowledged the terminal's responder claim. The program saw a press at column 20 and a release at 12. With NSH pan activation on the tracking layer, it receives the press at 20, movements at 12 and 5, and one release at 4.
 
 The [agent checks](agent-checks.md) send a drag over `SHELL_SAMPLE 中文文本 END` and a Shift-drag over the corresponding Codex output. The last movement stops two cells before mouse-up. On `f3b6e6c` both local selections ended in ` E`. Ghostty's release event ends the gesture without updating its selection. The binding now applies the final cell through Ghostty's drag event first.
 

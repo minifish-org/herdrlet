@@ -7,6 +7,7 @@ usage() {
 }
 
 notices=
+build_number=${HERDRLET_IOS_BUILD_NUMBER:-1}
 case "${1-}" in
     simulator)
         [ "$#" -eq 1 ] || usage
@@ -114,7 +115,7 @@ if [ -n "$notices" ]; then
     install -m 644 "$notices" "$app/THIRD-PARTY-NOTICES.txt"
 fi
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Info.plist"
-plutil -insert CFBundleVersion -string "${HERDRLET_IOS_BUILD_NUMBER:-1}" "$app/Info.plist"
+plutil -insert CFBundleVersion -string "$build_number" "$app/Info.plist"
 plutil -insert CFBundleSupportedPlatforms -json "[\"$platform\"]" "$app/Info.plist"
 
 if [ "$1" = store ]; then
@@ -170,16 +171,29 @@ if [ "$1" != simulator ]; then
 else
     codesign --force --sign - "$app"
 fi
+if [ "$1" = store ]; then
+    ipa="$stage/herdrlet.ipa"
+    ditto -c -k --norsrc --keepParent "$stage/Payload" "$ipa"
+    ditto -x -k "$ipa" "$stage/extracted"
+    app="$stage/extracted/Payload/herdrlet.app"
+fi
 codesign --verify --strict "$app"
 if [ "$1" = store ]; then
+    test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build_number"
+    uuid=$(dwarfdump --uuid "target/$target/release/herdrlet" | awk '{print $2}')
+    test -n "$uuid"
+    test "$(dwarfdump --uuid "$app/herdrlet" | awk '{print $2}')" = "$uuid"
+    cmp LICENSE "$app/LICENSE.txt"
+    cmp "$notices" "$app/THIRD-PARTY-NOTICES.txt"
+    cmp assets/fonts/OFL.txt "$app/JetBrainsMono-OFL.txt"
     plutil -extract DeveloperCertificates.0 raw "$decoded" | base64 -D > "$stage/profile.der"
     codesign --display --extract-certificates="$stage/signer" "$app" >&2
     if ! cmp -s "$stage/profile.der" "$stage/signer0"; then
         printf '%s\n' 'The signing identity does not match the profile certificate.' >&2
         exit 1
     fi
-    ipa="$stage/herdrlet.ipa"
-    ditto -c -k --norsrc --keepParent "$stage/Payload" "$ipa"
+    rm -rf "$stage/extracted"
+    shasum -a 256 "$ipa" >&2
     printf '%s\n' "$ipa"
 else
     printf '%s\n' "$app"

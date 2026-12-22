@@ -94,7 +94,9 @@ tui="$stage/$tui_name"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$tui"
 
 build() {
-    target_dir="target/macos-$1"
+    # Stage each client before the next build replaces Cargo's output.
+    # Both builds can reuse the same compiled dependencies.
+    target_dir=target/macos
     # Rust 1.97 stripping leaves proc-macro dylibs that macOS 27 cannot load.
     CARGO_PROFILE_RELEASE_STRIP=none \
         cargo build --locked --release --target "$target" --target-dir "$target_dir" \
@@ -166,7 +168,6 @@ sign() {
 
 sign "$app"
 sign --identifier org.minifish.herdrlet.tui "$tui/herdrlet-tui"
-codesign --verify --strict "$app" "$tui/herdrlet-tui"
 
 if [ "$mode" = --release ]; then
     notarize() {
@@ -188,8 +189,6 @@ if [ "$mode" = --release ]; then
     # Apple issues a ticket for standalone executables to be looked up online.
     notarize tui "$tui"
     xcrun stapler staple "$app" >&2
-    xcrun stapler validate "$app" >&2
-    codesign --verify --strict "$app"
 else
     printf '%s\n' 'Local test packages use ad-hoc signatures.' >&2
 fi
@@ -199,5 +198,22 @@ tui_asset="herdrlet-tui-v$version-macos-arm64.tar.gz"
 # The updater extracts the ZIP directly and expects only the signed app.
 ditto -c -k --norsrc --keepParent "$app" "$stage/$app_asset"
 COPYFILE_DISABLE=1 tar -czf "$stage/$tui_asset" -C "$stage" "$tui_name"
+
+# Verify the bytes users receive, including the stapled app ticket.
+check="$stage/extracted"
+ditto -x -k "$stage/$app_asset" "$check"
+tar -xzf "$stage/$tui_asset" -C "$check"
+codesign --verify --strict "$check/$app_name.app" "$check/$tui_name/herdrlet-tui"
+if [ "$mode" = --release ]; then
+    xcrun stapler validate "$check/$app_name.app" >&2
+fi
+for resources in "$check/$app_name.app/Contents/Resources" "$check/$tui_name"; do
+    cmp LICENSE "$resources/LICENSE.txt"
+    if [ -n "$notices" ]; then
+        cmp "$notices" "$resources/THIRD-PARTY-NOTICES.txt"
+    fi
+done
+cmp assets/fonts/OFL.txt "$check/$app_name.app/Contents/Resources/JetBrainsMono-OFL.txt"
+rm -rf "$check"
 (cd "$stage" && shasum -a 256 "$app_asset" "$tui_asset" > SHA256SUMS)
 printf '%s\n' "$stage"

@@ -1,46 +1,48 @@
 # Core experience checks
 
-Use this guide for terminal regressions. Pick checks that exercise the change. For shared input or rendering changes, test Shell, Codex and Pi locally. Reuse the results when packaging the same code.
+For shared input or rendering changes, run the Shell, Codex and Pi scenario **once**. Choose the local command below or **Herdrlet → Actions → CI → Run workflow** for a disposable Mac with clipboard access. Reuse that result through release. [Rust checks](integration.md#checks) run separately.
 
 ## Reproduce on macOS
 
 Use an Apple Silicon Mac with an unlocked GUI session, Xcode command line tools, the repository's Rust toolchain, Python 3, tmux, [Core](https://releases.herdr.dev/) `hc`, `codex` and `pi` on PATH. The [CI setup](../scripts/ci-agent-checks.sh) pins Core 0.1.23, Codex 0.179.0-alpha.5 and Pi 1.10.0. Also check the versions users run when investigating a report. No model account is needed.
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-features
-cargo test --locked --all-features core::live -- --ignored --nocapture
-cargo build --locked
-cargo build --locked --no-default-features --features tui
 python3 scripts/agent-checks.py
 ```
 
-The last command runs the resolved binding's own tests, builds the standalone TUI and opens a native test window. Keep that window active. A small [AppKit driver](../scripts/agent-window.m) sends events only inside this test binary. It is linked into a separately named binary using a temporary manifest. Production binaries have no driver. The test uses a new HOME, Core socket, private tmux server, agent configuration and working directories. It checks the empty catalog before creating any terminals. The only agent actions are local shell commands, a help screen, editing and selection. No prompt is sent to a provider.
+The runner builds the standalone TUI and a GUI with a test-only [AppKit driver](../scripts/agent-window.m). Keep its window active. The two clients share one disposable Core, a new HOME, a private tmux server and isolated agent settings. The runner checks the empty catalog before creating terminals. No prompt is sent to a provider.
 
-**The default command leaves the system clipboard alone.** Use `--disposable-desktop` only in a disposable desktop login. It overwrites the pasteboard, which a separate HOME cannot isolate. Both repositories offer this test through a manual GitHub Actions run.
+**The default command leaves the system clipboard alone.** Use `--disposable-desktop` only in a disposable desktop login. It overwrites the pasteboard, which a separate HOME cannot isolate.
 
 ### Check a binding candidate
 
-Start in Herdrlet. Run the [binding checks](integration.md#independent-binding-checks) in the candidate checkout too. Fetch the locked dependencies before switching to the offline path override.
+For an unpublished binding, use this **in place of** the command above. On a cold cache, first run `cargo fetch --locked --target aarch64-apple-darwin`.
 
 ```sh
-cargo fetch --locked --target aarch64-apple-darwin
 python3 scripts/agent-checks.py --binding ../nsh-ghostty
 ```
 
-Only the temporary test manifest gets a path override. After pushing a binding change, pin its Git revision in Herdrlet and update the lockfile and [integration notes](integration.md).
+Only the temporary manifest gets the offline override. The [binding checks](integration.md#independent-binding-checks) belong to nsh-ghostty. After pushing the binding, update Herdrlet's pin, lockfile and [integration notes](integration.md). Run Herdrlet's Rust checks once against the new pin. Reuse the client result if the candidate and pin have the same code and dependencies.
 
-## What to verify
+## Automated coverage
 
-The runner also mounts a mouse-tracking terminal inside the two scroll views used for replay. It sends a complete drag between draws and checks the exact bytes. A scroll view can otherwise end the drag at its first movement before the terminal takes focus.
-
-| Surface | What to check |
+| Owner | Coverage |
 | --- | --- |
-| Binding | The real NSH desktop pointer path keeps focus. A plain drag replaces the Shift selection and its anchor. A tracking program receives one press, the actual movements and one release at the final cell. Test mouse-up beyond the last movement for both program and local selection. Clicking after a drag clears the old selection. Wide characters, wrapped lines, indentation, IME commit, bracketed paste and split OSC 52 writes survive redraws. |
-| Standalone TUI | Type consecutive shell commands without losing the first character. Scroll shell history and Pi's `/hotkeys` up and back. Drag across Codex output using the visible pane coordinates. F2 opens Codex warnings. Escape returns to the draft. Paste mixed Chinese, emoji and a newline once, then edit the last character. Check Core and the visible pane. Resize and switch, exit successfully with F10 and reopen the same addresses, creation times and PIDs with both drafts intact. Shift+F2 creates one new terminal. |
-| Mac GUI | Verify typing and zoom. In both agents revise and cancel marked text through AppKit, then commit Chinese once. Shift-drag, then plain-drag a different span. Assert that Find owns focus, drag backwards and verify focus returns to the terminal. Select multiple lines in both directions. The Codex copy prompt survives mouse-up. Switch to Pi and back without crossing drafts. |
-| Disposable desktop | Start each copy with an unrelated clipboard value. Check the exact text of a shell selection, Codex's local and program-owned selections, and Pi's automatic copy on release. Paste with ⌘V. Check the insertion point and indentation, then type after switching back to Codex. Both drafts must survive with no duplicate input or submission. A highlight or copy prompt is insufficient. |
+| nsh-ghostty | Desktop focus, Shift to plain selection, mouse-up beyond the last movement, wide text, wrapping, IME commit, bracketed paste and split OSC 52 writes during redraws. |
+| Herdrlet Rust tests | The nested scroll views deliver a complete drag between draws. The regression checks exact press, movement and release bytes. |
+| Standalone TUI | Consecutive shell commands, history and Pi scrolling, Codex selection and F2, multiline paste and editing, resize, switching, Shift+F2, F10 and reattachment with both drafts and original processes intact. |
+| Mac GUI | Typing, zoom, AppKit marked text and Chinese commit, Shift to plain drag, Find focus, multiline selection in both directions and input routing after a switch. |
+| Disposable desktop | Exact clipboard contents after shell, Codex and Pi selections. Each copy starts with an unrelated value. GUI paste preserves indentation and the insertion point without duplication or submission. |
+
+## Additional checks for affected features
+
+Only investigate gaps or reported failures. Keep these out of the [release procedure](releasing.md).
+
+- **Selection.** Use the affected CLI version, theme and grid. Compare the failing case in Ghostty, `hc attach`, the Herdr app and Herdrlet on a disposable desktop. Try streaming output, wrapped lines or Pi regular mode when relevant. Codex excludes the right boundary and Pi includes the last cell. Check exact text, including spaces and newlines.
+- **Input.** Use a nonempty draft for real Pinyin, [file and image paste](integration.md#agent-input-and-image-paste) or keyboard routing. A click without dragging followed by ⌘C in the GUI must neither interrupt the process nor reuse a selection.
+- **iPhone and iPad.** Use the [SSH fixture](integration.md#interactive-restore-2026-12-21). Type `ls`, tap Backspace twice and check `l` then an empty line. Try a recalled command too. Select across a line break and verify copied wide characters and newlines. Check Chinese input and the extra key row. Background the app, resize from another client, then foreground and recover the same draft. Record simulator and device results separately.
+
+For a failure, record the version, environment, steps and expected versus actual behavior. Keep a regression test at the layer that failed.
 
 ### Typography
 
@@ -51,14 +53,3 @@ printf '┌──────────┐\n│0123456789│ A => B != C\n│�
 ```
 
 The borders should line up. The default embedded font should keep the operators separate. On Apple devices, apply `Menlo 16`, reopen the client and check the saved choice. Reset the font and confirm the original grid returns on the same Core terminal. A GUI font change must leave the TUI grid unchanged. On iPhone and iPad, repeat at the largest Dynamic Type size with the keyboard shown and hidden. Check that the terminal reflows and that Esc, Tab and Paste stay centered inside their keys.
-
-## Additional checks for affected features
-
-Use the following comparisons to investigate a regression or verify a change to a specific platform. See [Releasing](releasing.md) for package checks.
-
-1. Use a disposable desktop and Core. Compare the same CLI versions, theme and grid in Ghostty, `hc attach`, the Herdr app and Herdrlet. Test both local IPC and an isolated SSH host. Start with shell output, then run `!printf 'SAMPLE 中文文本 END\n    return 42;\nsecond_line_456\n'` in each agent. Try a partial line, both drag directions, a wrapped line, a code block and a draft. Repeat while output is arriving and after it settles. Check the actual text, including spaces and newlines.
-2. For a Codex-owned selection drag to the boundary just after the final character. Check that the whole sample is highlighted. Use ⌘C in the GUI and Ctrl+C in the TUI while the copy prompt is visible. Confirm the Shift selection no longer wins after a normal drag. For Pi fullscreen drag to the final character and check the clipboard immediately on release in both clients. Repeat with Pi regular mode and shell selection. Test a click without dragging and ⌘C without a selection in the GUI. No interrupt, unintended input or reuse of a prior selection is acceptable.
-3. With a nonempty draft, compose Chinese with Pinyin, edit marked text, cancel, then commit. Only committed text should arrive, once. Test arrows, Backspace, Tab, Escape, Shift+Enter, Ctrl+C, repeated pastes, [file and image paste](integration.md#agent-input-and-image-paste), Find and a change of window focus. In the TUI test F2, Shift+F2 (new terminal) and F10 (exit). Scroll both agents, resize, switch during output and reattach without restarting either process.
-4. On iPhone and iPad check touch selection, handles, copy/paste, Chinese input and the extra key row over SSH. Background, change the grid from another client, then foreground and recover the same draft. Record simulator and device results separately. Follow the [SSH fixture instructions](integration.md#interactive-restore-2026-12-21) and [release procedure](releasing.md).
-
-For a failure, record the version, environment, steps and expected versus actual behavior. Keep a regression test at the layer that failed.

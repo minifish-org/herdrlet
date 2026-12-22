@@ -1,5 +1,5 @@
 #!/bin/sh
-# Both repositories run this on a fresh, single-use Apple Silicon runner.
+# Run instead of local client checks when the system clipboard is needed.
 set -eu
 if [ "${GITHUB_ACTIONS-}" != true ] || [ "${RUNNER_ENVIRONMENT-}" != github-hosted ] ||
     [ "$(uname -sm)" != "Darwin arm64" ]; then
@@ -19,4 +19,4 @@ npm install --prefix "$tools" --no-save --no-audit --no-fund --ignore-scripts --
     @openai/codex@0.179.0-alpha.5 @earendil-works/pi-coding-agent@1.10.0
 export PATH="$tools:$tools/node_modules/.bin:$PATH"
 
-python3 -u scripts/agent-checks.py --disposable-desktop "$@"
+exec python3 -u scripts/agent-checks.py --disposable-desktop "$@"

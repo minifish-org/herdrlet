@@ -169,7 +169,7 @@ See [iPhone and iPad validation](docs/integration.md#iphone-and-ipad-acceptance)
 
 Open an [issue](https://github.com/minifish-org/herdrlet/issues) with your OS, interface (GUI, TUI, or iOS), `hc --version`, and steps to reproduce. Remove SSH addresses, credentials, and private terminal output from logs and screenshots.
 
-See [AGENTS.md](AGENTS.md) for project boundaries, [integration notes](docs/integration.md) for the local build and [agent checks](docs/agent-checks.md) for terminal regressions. Maintainers can follow the [release guide](docs/releasing.md).
+See [AGENTS.md](AGENTS.md) for project boundaries, [local checks](docs/integration.md#checks) for Rust changes and [agent checks](docs/agent-checks.md) for terminal regressions. Maintainers can follow the [release guide](docs/releasing.md).
 
 ## License
 
