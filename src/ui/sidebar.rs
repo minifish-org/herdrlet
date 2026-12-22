@@ -11,12 +11,13 @@ use crate::{
 };
 
 use super::{
-    LINE_HEIGHT, MIN_SIDEBAR_WIDTH, SIDEBAR_BORDER_WIDTH, SIDEBAR_BUTTON_WIDTH,
-    SIDEBAR_RIGHT_INSET, TerminalTarget, WindowState,
+    Font, LINE_HEIGHT, MIN_SIDEBAR_WIDTH, SIDEBAR_BORDER_WIDTH, SIDEBAR_BUTTON_WIDTH,
+    SIDEBAR_RIGHT_INSET, TerminalTarget, Typography, WindowState,
     activity::{self, Activity},
     alerts, colors,
     connection::Machine,
     settings, terminal_choices, title_bar_height,
+    typography::{MAX_CONTROL_SCALE, MAX_ROW_SCALE},
 };
 
 pub(super) fn terminal_sidebar(
@@ -62,8 +63,7 @@ pub(super) fn terminal_sidebar(
                                 .on_context_menu(move |_: &ContextMenuEvent| appearance_menu(state))
                         })
                         .flex_1()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .typography(Font::Section)
                         .text_color(if desktop {
                             colors::MUTED
                         } else {
@@ -133,25 +133,33 @@ fn appearance_menu(state: WindowState) {
     }
     state.menu_open.set(true);
     state.setup.await_result(async move {
-        let answer = alert_dialog()
+        let menu = alert_dialog()
             .action_sheet()
             .title("Appearance")
             .action("system", "System")
             .action("light", "Light")
-            .action("dark", "Dark")
-            .cancel("cancel", "Cancel")
-            .show()
-            .await;
-        state.menu_open.set(false);
+            .action("dark", "Dark");
+        // Only NSH's Apple alerts support a native text field.
+        let menu = if cfg!(target_vendor = "apple") && !settings().frontend.is_tui() {
+            menu.action("font", "Terminal Font…")
+        } else {
+            menu
+        };
+        let answer = menu.cancel("cancel", "Cancel").show().await;
         let mode = match answer.ok().and_then(|a| a.action).as_deref() {
             Some("system") => Some(Appearance::System),
             Some("light") => Some(Appearance::Light),
             Some("dark") => Some(Appearance::Dark),
+            Some("font") => {
+                super::typography::edit_terminal_font(state.font).await;
+                None
+            }
             _ => None,
         };
         if let Some(mode) = mode {
             state.setup.set_appearance(mode);
         }
+        state.menu_open.set(false);
         state.focus_terminal();
     });
 }
@@ -284,7 +292,8 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                         .child(
                             text("●")
                                 .flex_shrink_0()
-                                .text_size(px(9.0))
+                                .typography(Font::Indicator)
+                                .max_font_size_multiplier(MAX_CONTROL_SCALE)
                                 .accessibility_elements_hidden(true)
                                 .text_color(move || {
                                     if connected.get() {
@@ -302,8 +311,8 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                                 .min_w(px(0.0))
                                 .when(tui, |name| name.ml(px(8.0)))
                                 .truncate()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .typography(Font::Section)
+                                .max_font_size_multiplier(MAX_ROW_SCALE)
                                 .text_color(if desktop {
                                     colors::TEXT
                                 } else {
@@ -340,7 +349,7 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
             || {
                 text("Programs stop after the last login session closes.")
                     .px(px(7.))
-                    .text_size(px(12.0))
+                    .typography(Font::Caption)
                     .text_color(Activity::Blocked.color())
             },
         ))
@@ -376,7 +385,7 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                                     error.get().unwrap_or_else(|| status.get().to_owned())
                                 })
                                 .number_of_lines(2)
-                                .text_size(px(12.0))
+                                .typography(Font::Caption)
                                 .text_color(colors::MUTED),
                             )
                             .child(dynamic(move || {
@@ -405,8 +414,8 @@ pub(super) fn count_badge(count: impl Fn() -> usize + Copy + 'static) -> impl In
                 .label(move || format!("{} pending", count()))
                 .child(
                     text(move || count().to_string())
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::BOLD)
+                        .typography(Font::Counter)
+                        .max_font_size_multiplier(MAX_ROW_SCALE)
                         .text_color(colors::TEXT),
                 )
         },
@@ -557,7 +566,8 @@ fn terminal_row(
                     })
                 })
                 .w(px(16.))
-                .text_size(px(12.0))
+                .typography(Font::Caption)
+                .max_font_size_multiplier(MAX_CONTROL_SCALE)
                 .text_color(move || {
                     if row.with(|r| r.pinned) {
                         Activity::Blocked.color()
@@ -574,13 +584,22 @@ fn terminal_row(
                 .flex_1()
                 .min_w(px(0.0))
                 .truncate()
-                .text_size(px(14.0))
+                .max_font_size_multiplier(MAX_ROW_SCALE)
+                .style_with(move |s| {
+                    // NSH maps semibold to ANSI bold on the TUI.
+                    s.typography(if settings().frontend.is_tui() || selected.get() {
+                        Font::Selected
+                    } else {
+                        Font::Session
+                    })
+                })
                 .text_color(colors::DIRECTORY),
         )
         .child(
             text(move || status.get())
                 .flex_shrink_0()
-                .text_size(px(11.0))
+                .typography(Font::Status)
+                .max_font_size_multiplier(MAX_CONTROL_SCALE)
                 .text_color(move || activity.get().color()),
         );
     #[cfg(feature = "tui")]
@@ -684,7 +703,9 @@ pub(super) fn icon_button(
 
 fn button_text(label: &'static str) -> Text {
     text(label)
-        .text_size(px(13.0))
+        .typography(Font::Label)
+        .max_font_size_multiplier(MAX_CONTROL_SCALE)
+        .number_of_lines(1)
         .text_color(colors::SECONDARY)
 }
 
@@ -696,7 +717,8 @@ fn disclosure_glyph(expanded: Memo<bool>, tui: bool) -> Text {
         (false, false) => "▸",
     })
     .flex_shrink_0()
-    .text_size(px(16.0))
+    .typography(Font::Disclosure)
+    .max_font_size_multiplier(MAX_CONTROL_SCALE)
     .text_color(if tui { colors::TEXT } else { colors::SECONDARY })
     .pointer_events(PointerEvents::None)
     .accessibility_elements_hidden(true)
@@ -735,6 +757,6 @@ fn plus_icon() -> impl IntoElement {
 pub(super) fn tui_button_face(label: &'static str) -> Text {
     text(label)
         .text_color(colors::ACCENT)
-        .font_weight(FontWeight::BOLD)
+        .typography(Font::Action)
         .accessibility_elements_hidden(true)
 }

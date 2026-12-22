@@ -10,7 +10,7 @@ use nsh_core::{
 };
 use nsh_ghostty::{GhosttyTerminal, GhosttyTerminalApi};
 
-use super::{TerminalTarget, WindowState, colors, settings, terminal_choices};
+use super::{Font, TerminalTarget, Typography, WindowState, colors, settings, terminal_choices};
 
 pub(super) fn enabled() -> bool {
     cfg!(target_os = "macos") && !settings().frontend.is_tui()
@@ -211,10 +211,10 @@ pub(super) fn bind_keys(
         });
     }
     for (key, delta) in [
-        ("mod+=", 1.),
-        ("mod+shift+=", 1.),
-        ("mod+-", -1.),
-        ("mod+0", 0.),
+        ("mod+=", 1),
+        ("mod+shift+=", 1),
+        ("mod+-", -1),
+        ("mod+0", 0),
     ] {
         on_key_with(
             key,
@@ -224,13 +224,7 @@ pub(super) fn bind_keys(
             },
             move |_| {
                 if !blocked.get_untracked() {
-                    state.font_size.update(|n| {
-                        *n = if delta == 0. {
-                            f32::from(super::DesktopPreferences::DEFAULT_FONT_SIZE)
-                        } else {
-                            (*n + delta).clamp(8., 32.)
-                        }
-                    });
+                    state.font.update(|font| font.zoom(delta));
                 }
             },
         );
@@ -298,7 +292,7 @@ pub(super) fn find_bar(state: WindowState) -> impl IntoElement {
                 .flex_1()
                 .h(px(23.0))
                 .px(px(7.0))
-                .text_size(px(13.0))
+                .typography(Font::Secondary)
                 .text_color(colors::TEXT)
                 .placeholder_color(|| color(colors::MUTED))
                 .caret_color(|| color(colors::ACCENT))
@@ -310,7 +304,7 @@ pub(super) fn find_bar(state: WindowState) -> impl IntoElement {
             move || find.no_matches.get(),
             || {
                 text("No matches")
-                    .text_size(px(13.0))
+                    .typography(Font::Secondary)
                     .text_color(colors::SECONDARY)
             },
         ))
@@ -335,7 +329,7 @@ fn find_button(symbol: &'static str, label: &'static str, action: impl Fn() + 's
         .justify_center()
         .rounded(px(5.0))
         .hover(|style| style.bg(colors::HOVER))
-        .child(text(symbol).text_size(px(15.0)).text_color(colors::TEXT))
+        .child(text(symbol).typography(Font::Body).text_color(colors::TEXT))
 }
 
 #[derive(Clone, Copy)]

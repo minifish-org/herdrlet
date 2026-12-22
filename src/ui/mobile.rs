@@ -1,7 +1,7 @@
 use nsh_core::{keymap::Modifiers, platform::Lifecycle, prelude::*};
 use nsh_ghostty::GhosttyTerminalApi;
 
-use super::{WindowState, colors};
+use super::{Font, Typography, WindowState, colors, typography::MAX_CONTROL_SCALE};
 
 #[derive(Clone, Copy)]
 pub(super) struct Session {
@@ -94,5 +94,15 @@ fn key(label: &'static str, description: &'static str, press: impl Fn() + 'stati
         .justify_center()
         .rounded(px(6.0))
         .bg(colors::CONTROL)
-        .child(text(label).text_size(px(13.0)).text_color(colors::TEXT))
+        .child(
+            text(label)
+                .typography(Font::Label)
+                // The 44 pt key row must fit up to ten labels, including Paste.
+                .max_font_size_multiplier(MAX_CONTROL_SCALE)
+                .w_full()
+                .text_center()
+                .number_of_lines(1)
+                .shrink_to_fit(0.5)
+                .text_color(colors::TEXT),
+        )
 }

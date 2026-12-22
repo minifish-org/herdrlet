@@ -8,7 +8,10 @@ use crate::{
     wire::{Endpoint, local_core_executable, start_local_core},
 };
 
-use super::{TerminalTarget, WindowState, colors, recovery::Retry, settings, title_bar_height};
+use super::{
+    Font, TerminalTarget, Typography, WindowState, colors, recovery::Retry, settings,
+    title_bar_height,
+};
 
 #[cfg(all(feature = "mobile", target_vendor = "apple"))]
 use crate::wire::mobile::{confirm_host_key, probe_host, public_key, ssh_target_valid};
@@ -156,16 +159,17 @@ impl ConnectionSetup {
     }
 
     pub(super) fn desktop(self) -> (DesktopPreferences, Option<TerminalTarget>) {
-        if !super::terminal_tools::enabled() {
+        if settings().frontend.is_tui() {
             return Default::default();
         }
         self.saved.with(|saved| {
             let target = saved.terminal.as_ref().filter(|target| {
-                settings().endpoint.is_none()
+                super::terminal_tools::enabled()
+                    && settings().endpoint.is_none()
                     && target.identity.known()
                     && saved.last.as_ref() == Some(&target.host)
             });
-            (saved.desktop.unwrap_or_default(), target.cloned())
+            (saved.desktop.clone().unwrap_or_default(), target.cloned())
         })
     }
 
@@ -696,7 +700,7 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         .caret_color(|| color(colors::ACCENT))
         .selection_color(|| color(colors::SELECTED))
         .bg(colors::FIELD)
-        .text_size(px(15.0))
+        .typography(Font::Body)
         .text_color(colors::TEXT);
     let address = if mobile {
         address
@@ -725,8 +729,7 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         .gap(px(10.0))
         .child(
             text("Connect over SSH")
-                .text_size(px(18.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .typography(Font::Heading)
                 .text_color(colors::TEXT),
         )
         .child(address);
@@ -735,7 +738,7 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         move || mobile && !setup.mobile_notice.get().is_empty(),
         move || {
             text(move || setup.mobile_notice.get())
-                .text_size(px(13.0))
+                .typography(Font::Secondary)
                 .text_color(colors::SECONDARY)
         },
     ));
@@ -775,5 +778,9 @@ fn action(label: &'static str, press: impl Fn() + 'static) -> View {
         .bg(colors::CONTROL)
         .hover(|style| style.bg(colors::HOVER))
         .focus_visible(|style| style.bg(colors::FOCUS))
-        .child(text(label).text_size(px(14.0)).text_color(colors::TEXT))
+        .child(
+            text(label)
+                .typography(Font::Action)
+                .text_color(colors::TEXT),
+        )
 }

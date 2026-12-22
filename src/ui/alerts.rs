@@ -239,14 +239,13 @@ pub(super) fn banner(state: WindowState, id: Signal<Option<String>>) -> impl Int
             .bg(colors::SELECTED)
             .child(
                 text(alert.message)
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .typography(Font::Session)
                     .text_color(alert.activity.color())
                     .truncate(),
             )
             .child(
                 text(alert.source)
-                    .text_size(px(13.0))
+                    .typography(Font::Secondary)
                     .text_color(colors::SECONDARY)
                     .truncate(),
             )

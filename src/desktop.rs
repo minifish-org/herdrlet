@@ -6,6 +6,20 @@ use nsh_platform_linux::{AppOptions, AppSource, run_app};
 use nsh_platform_macos::{AppOptions, AppSource, AssetBase, run_app};
 
 #[cfg(target_os = "macos")]
+pub(crate) fn preferred_font_scale() -> f32 {
+    use objc2_app_kit::{NSFont, NSFontTextStyleBody};
+    use objc2_foundation::NSDictionary;
+
+    // NSH 0.10 reports 1 for the Mac text scale. Ask AppKit for the
+    // preferred body size separately from the display's backing scale.
+    // SAFETY: the style is an AppKit constant and the options are empty.
+    let body = unsafe {
+        NSFont::preferredFontForTextStyle_options(NSFontTextStyleBody, &NSDictionary::new())
+    };
+    (body.pointSize() / NSFont::systemFontSize()) as f32
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn update_assets() -> Option<AssetBase> {
     let executable = std::env::current_exe().ok()?;
     let contents = executable.parent()?.parent()?;

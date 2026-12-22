@@ -8,6 +8,7 @@ mod paste;
 mod recovery;
 mod sidebar;
 mod terminal_tools;
+mod typography;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -32,7 +33,12 @@ use nsh_ghostty::{
 };
 use tokio::{runtime::Handle, sync::oneshot};
 
-use self::{connection::ConnectionSetup, palette as colors, sidebar::terminal_sidebar};
+use self::{
+    connection::ConnectionSetup,
+    palette as colors,
+    sidebar::terminal_sidebar,
+    typography::{Font, TerminalFont, Typography},
+};
 
 use crate::{
     Frontend,
@@ -44,7 +50,7 @@ use crate::{
     wire::Endpoint,
 };
 
-// Leave room for 80 columns of 14 pt Menlo with the default sidebar open.
+// Leave room for 80 columns at the default terminal size with the sidebar open.
 pub(super) const DEFAULT_WINDOW_WIDTH: f32 = 924.0;
 const DEFAULT_SIDEBAR_WIDTH: f32 = 228.0;
 const MIN_SIDEBAR_WIDTH: f32 = 168.0;
@@ -82,13 +88,22 @@ fn settings() -> &'static Settings {
 }
 
 pub(crate) fn root() -> nsh_core::element::Root {
-    nsh_core::element::Root::of::<App>()
-        .tokens(colors::tokens())
-        .appearance(settings().saved.appearance)
+    let root = nsh_core::element::Root::of::<App>().appearance(settings().saved.appearance);
+    typography::root(root, colors::tokens(), settings().frontend.is_tui())
 }
 
 #[component]
 pub fn App() -> impl IntoElement {
+    #[cfg(all(target_os = "macos", feature = "desktop"))]
+    if !settings().frontend.is_tui() {
+        effect(|| {
+            // Apply the initial size even when the window opens in the
+            // background, then recheck it on app lifecycle changes.
+            let _ = lifecycle();
+            let scale = crate::desktop::preferred_font_scale();
+            set_font_scale((scale != 1.).then_some(scale));
+        });
+    }
     #[cfg(all(target_os = "macos", feature = "desktop"))]
     if !settings().frontend.is_tui() && crate::desktop::update_assets().is_some() {
         use nsh_core::runtime::{UpdatePromptOptions, prompt_for_update};
@@ -159,7 +174,8 @@ struct WindowState {
     foreground: Memo<bool>,
     terminal_focused: Signal<bool>,
     terminal_pressed: Stored<bool>,
-    font_size: Signal<f32>,
+    font: Signal<TerminalFont>,
+    font_stack: Memo<SharedString>,
     option_as_alt: Signal<[bool; 2]>,
     cell: Memo<CellMetrics>,
     scrollbar_cols: f32,
@@ -619,9 +635,29 @@ fn ClientWindow() -> impl IntoElement {
     let mobile = settings().frontend.is_mobile();
     let setup = ConnectionSetup::new(settings().endpoint.clone());
     let tui = settings().frontend.is_tui();
-    let (prefs, initial_target) = setup.desktop();
-    let font_size = signal(f32::from(prefs.terminal_font_size()));
-    let cell = computed(move || CellMetrics::measure(tui, font_size.get()));
+    let (saved, initial_target) = setup.desktop();
+    // All native clients use the font. Keep the existing window and keyboard
+    // preferences specific to the Mac.
+    let prefs = if terminal_tools::enabled() {
+        &saved
+    } else {
+        &DesktopPreferences::default()
+    };
+    let font = signal(TerminalFont::from_preferences(&saved));
+    let font_stack = computed(move || {
+        if tui {
+            SharedString::default()
+        } else {
+            font.with(TerminalFont::stack)
+        }
+    });
+    let cell = computed(move || {
+        if tui {
+            return CellMetrics::measure(true, nsh_ghostty::FONT_SIZE);
+        }
+        let size = font.with(|f| f32::from(f.size)) * font_scale();
+        CellMetrics::measure_with_family(false, size, &font_stack.get())
+    });
     let scrollbar_cols = if tui {
         f32::from(TUI_SCROLLBAR_COLS)
     } else {
@@ -675,7 +711,8 @@ fn ClientWindow() -> impl IntoElement {
             native_display(dark(), cell.get(), scale)
         }),
         cell,
-        font_size,
+        font,
+        font_stack,
         option_as_alt: signal(prefs.option_as_alt),
         scrollbar_cols,
         attached: signal(false),
@@ -697,20 +734,23 @@ fn ClientWindow() -> impl IntoElement {
         signal(prefs.sidebar_width.map_or(DEFAULT_SIDEBAR_WIDTH, |width| {
             f32::from(width).max(MIN_SIDEBAR_WIDTH)
         }));
-    if terminal_tools::enabled() {
+    if !tui {
         // Ignore the first layout and coalesce a drag or a run of zoom keys.
         let pending = stored(None::<Spawned<()>>);
         let previous = stored(None);
         effect(move || {
-            let next = DesktopPreferences {
-                sidebar_width: Some(preferred_sidebar_width.get().round() as u16),
-                sidebar_hidden: !prefers_sidebar_open.get(),
-                font_size: Some(font_size.get() as u8),
-                default_font_size: Some(DesktopPreferences::DEFAULT_FONT_SIZE),
-                option_as_alt: state.option_as_alt.get(),
-            };
+            let mut next = saved.clone();
+            if terminal_tools::enabled() {
+                next.sidebar_width = Some(preferred_sidebar_width.get().round() as u16);
+                next.sidebar_hidden = !prefers_sidebar_open.get();
+                next.option_as_alt = state.option_as_alt.get();
+            }
+            let current = font.get();
+            next.font_family = current.family;
+            next.font_size = Some(current.size);
+            next.default_font_size = Some(DesktopPreferences::DEFAULT_FONT_SIZE);
             if previous
-                .replace(Some(next))
+                .replace(Some(next.clone()))
                 .is_some_and(|prev| prev != next)
             {
                 if let Some(task) = pending.replace(None) {
@@ -944,7 +984,7 @@ fn window_header(
                     dynamic(move || {
                         if narrow_mobile() {
                             text(if sidebar_open.get() { "›" } else { "‹" })
-                                .text_size(px(27.0))
+                                .typography(Font::Back)
                                 .text_color(stroke)
                                 .into_element()
                         } else if tui {
@@ -1101,7 +1141,7 @@ fn terminal_panel(
                                         "Open a terminal from the sidebar"
                                     }
                                 })
-                                .text_size(px(15.0))
+                                .typography(Font::Body)
                                 .text_color(colors::SECONDARY),
                             )
                     },
@@ -1133,7 +1173,7 @@ fn terminal_panel(
                         })
                         .flex_1()
                         .when(tui, |notice| notice.min_w(px(0.0)))
-                        .text_size(px(13.0))
+                        .typography(Font::Secondary)
                         .text_color(colors::SECONDARY)
                     },
                 ))
@@ -1142,7 +1182,7 @@ fn terminal_panel(
                         text("F10 Exit")
                             .flex_shrink_0()
                             .ml(px(8.0))
-                            .text_size(px(13.0))
+                            .typography(Font::Label)
                             .text_color(colors::MUTED),
                     )
                 }),
@@ -1239,7 +1279,8 @@ fn terminal_view(state: WindowState, input_blocked: Memo<bool>) -> AnyElement {
         .key(generation.to_string())
         .component_ref(&state.terminal)
         .tui(settings().frontend.is_tui())
-        .font_size(move || state.font_size.get())
+        .font_family(move || state.font_stack.get())
+        .font_size(move || state.cell.get().font_size)
         .option_as_alt(move || {
             let [left, right] = state.option_as_alt.get();
             match option_side.get() {

@@ -42,6 +42,16 @@ The runner also mounts a mouse-tracking terminal inside the two scroll views use
 | Mac GUI | Verify typing and zoom. In both agents revise and cancel marked text through AppKit, then commit Chinese once. Shift-drag, then plain-drag a different span. Assert that Find owns focus, drag backwards and verify focus returns to the terminal. Select multiple lines in both directions. The Codex copy prompt survives mouse-up. Switch to Pi and back without crossing drafts. |
 | Disposable desktop | Start each copy with an unrelated clipboard value. Check the exact text of a shell selection, Codex's local and program-owned selections, and Pi's automatic copy on release. Paste with ⌘V. Check the insertion point and indentation, then type after switching back to Codex. Both drafts must survive with no duplicate input or submission. A highlight or copy prompt is insufficient. |
 
+### Typography
+
+In a disposable shell with at least 24 columns, check both Ayu themes in the native clients and the standalone TUI.
+
+```sh
+printf '┌──────────┐\n│0123456789│ A => B != C\n│中文测试  │ ffi -> ==\n│🐈 café   │ 0O 1lI\n└──────────┘\n'
+```
+
+The borders should line up. The default embedded font should keep the operators separate. On Apple devices, apply `Menlo 16`, reopen the client and check the saved choice. Reset the font and confirm the original grid returns on the same Core terminal. A GUI font change must leave the TUI grid unchanged. On iPhone and iPad, repeat at the largest Dynamic Type size with the keyboard shown and hidden. Check that the terminal reflows and that Esc, Tab and Paste stay centered inside their keys.
+
 ## Before release
 
 Run `sh scripts/check-release.sh` with GitHub CLI available. It checks for a clean candidate and successful push runs with a passing native agent step for both exact revisions. The distribution packagers run the same check. Repeat these manual checks on the **extracted Mac GUI and TUI** and the **iOS candidate** for the platforms being released. Also repeat the relevant rows on changes to input, focus, rendering, transport, packaging or dependencies.

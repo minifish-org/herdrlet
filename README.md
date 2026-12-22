@@ -54,6 +54,12 @@ Herdrlet uses Ayu Light and Ayu Dark. Right-click **Hosts** on Mac or in the TUI
 
 In System mode, Mac, iPhone and iPad follow live appearance changes. The TUI checks the outer terminal at startup and falls back to dark if the background is unknown. It uses true color when advertised, respects `NO_COLOR` and adapts to lower color depths. Programs can override the terminal defaults.
 
+Native windows use the system UI font. The embedded terminal starts at 14 pt in [JetBrains Mono NL](https://github.com/JetBrains/JetBrainsMono), the edition without programming ligatures. Chinese and emoji use system fallback fonts. The TUI uses the outer terminal’s font and size.
+
+On Mac, right-click **Hosts** and choose **Terminal Font…**. On iPhone and iPad, long-press **Hosts** to find the same option. Enter an installed monospaced family and a size from 8 to 32, such as `Menlo 16`. **Reset** restores both defaults. On Mac, ⌘0 resets only the size. Text scaling applies on top of the saved size. Custom fonts use their own ligature settings.
+
+On Linux, set `font_family` and `font_size` inside the existing `desktop` object in `~/.config/herdrlet/hosts.json` (or under `XDG_CONFIG_HOME`) and reopen the GUI. For example, use `"desktop": {"font_family": "DejaVu Sans Mono", "font_size": 16}`. Preserve the other settings in the file.
+
 The sidebar groups terminals by the machine where they run.
 
 - **This Mac** or **This computer** connects directly to its Core socket. Install [Herdr Core](https://github.com/herdrdev/herdr-core#install) on that machine for local terminals. If Core is installed and the connection fails, **Start hc** runs `hc server start` for the selected socket. A running instance is reused.
@@ -74,7 +80,7 @@ Click **+** beside a machine’s name to start a shell in that machine’s home 
 
 Choose a terminal in the sidebar and start typing. If you open the same terminal on several devices, each can send input. Core uses the size of the most recently active client. Switching terminals or closing the client only detaches the view. Core owns the running program.
 
-On Mac, a normal relaunch opens the last matching terminal, ready for input. An explicit `--socket` or `--ssh` skips this step. The Mac app also remembers sidebar width and visibility, terminal font size and Option preferences.
+On Mac, a normal relaunch opens the last matching terminal, ready for input. An explicit `--socket` or `--ssh` skips this step. The Mac app also remembers sidebar width and visibility, terminal font family and size, and Option preferences.
 
 In the Mac GUI, drag over text and press ⌘C to copy. This works in the shell and in Codex output and drafts. Press ⌘V to paste. When a program handles the mouse, hold Shift while dragging to select directly in the terminal. Shift-click extends a terminal selection. Drag past the top or bottom to scroll. ⌘-click opens an HTTP or HTTPS link, including live OSC 8 links.
 

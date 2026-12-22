@@ -109,6 +109,7 @@ prepare_packaged_binary "$app/herdrlet"
 cp ios/Info.plist "$app/Info.plist"
 install -m 644 ios/PrivacyInfo.xcprivacy "$app/PrivacyInfo.xcprivacy"
 install -m 644 LICENSE "$app/LICENSE.txt"
+install -m 644 assets/fonts/OFL.txt "$app/JetBrainsMono-OFL.txt"
 if [ -n "$notices" ]; then
     install -m 644 "$notices" "$app/THIRD-PARTY-NOTICES.txt"
 fi
