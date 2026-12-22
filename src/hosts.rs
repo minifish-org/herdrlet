@@ -7,6 +7,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use nsh_core::platform::Appearance;
 use serde::{Deserialize, Serialize};
 
 const CURRENT_CONFIG: &str = "herdrlet/hosts.json";
@@ -50,9 +51,20 @@ impl DesktopPreferences {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Appearance", rename_all = "lowercase")]
+enum AppearanceSetting {
+    Light,
+    Dark,
+    #[serde(other)]
+    System,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default)]
 pub struct Hosts {
+    #[serde(with = "AppearanceSetting")]
+    pub appearance: Appearance,
     pub ssh: Vec<String>,
     pub last: Option<Host>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,6 +80,12 @@ impl Hosts {
 
     pub fn remember(&mut self, host: Host) -> io::Result<()> {
         self.save_success(&config_root()?, host, true)
+    }
+
+    pub fn save_appearance(&mut self, value: Appearance) -> io::Result<()> {
+        self.update(&config_root()?, |saved| {
+            std::mem::replace(&mut saved.appearance, value) != value
+        })
     }
 
     pub fn save_desktop(&mut self, value: DesktopPreferences) -> io::Result<()> {
@@ -337,6 +355,30 @@ mod tests {
         })();
         let cleanup = fs::remove_dir_all(folder);
         result.and(cleanup)
+    }
+
+    #[test]
+    fn appearance_defaults_to_system_and_round_trips_with_existing_preferences() {
+        for json in [r#"{}"#, r#"{"appearance":"unknown"}"#] {
+            assert_eq!(
+                serde_json::from_str::<Hosts>(json).unwrap().appearance,
+                Appearance::System
+            );
+        }
+        for (mode, name) in [
+            (Appearance::System, "system"),
+            (Appearance::Dark, "dark"),
+            (Appearance::Light, "light"),
+        ] {
+            let saved = Hosts {
+                appearance: mode,
+                ssh: vec!["studio".into()],
+                ..Default::default()
+            };
+            let value = serde_json::to_value(&saved).unwrap();
+            assert_eq!(value["appearance"], name);
+            assert_eq!(serde_json::from_value::<Hosts>(value).unwrap(), saved);
+        }
     }
 
     #[test]

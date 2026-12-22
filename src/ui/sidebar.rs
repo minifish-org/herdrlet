@@ -1,6 +1,7 @@
 use nsh_base::{HandleEdge, ResizeHandleState, alert_dialog, resize_handle};
 use nsh_core::{
     element::desktop::{MenuItem, popup_menu_at},
+    platform::Appearance,
     prelude::*,
 };
 
@@ -29,7 +30,7 @@ pub(super) fn terminal_sidebar(
     let desktop = !mobile && !tui;
     let drag_start = stored(0.0);
     let divider_active = signal(false);
-    view()
+    let sidebar = view()
         .relative()
         .w(move || px(width.get()))
         .flex_shrink_0()
@@ -39,7 +40,7 @@ pub(super) fn terminal_sidebar(
         .border_r(px(SIDEBAR_BORDER_WIDTH))
         .border_color(move || {
             if divider_active.get() {
-                AdaptiveColor::rgb(0x71839c, 0x637792)
+                colors::ACCENT
             } else {
                 colors::BORDER
             }
@@ -53,6 +54,13 @@ pub(super) fn terminal_sidebar(
                 .py(px(9.0))
                 .child(
                     text("Hosts")
+                        .when(mobile, |heading| {
+                            heading.on_long_press(move || appearance_menu(state))
+                        })
+                        .when(!mobile, |heading| {
+                            heading
+                                .on_context_menu(move |_: &ContextMenuEvent| appearance_menu(state))
+                        })
                         .flex_1()
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -113,7 +121,39 @@ pub(super) fn terminal_sidebar(
                     })
                     .on_drag_end(move |_: &Points| state.focus_terminal())
             },
-        ))
+        ));
+    #[cfg(feature = "tui")]
+    let sidebar = sidebar.when(tui, |sidebar| sidebar.child(colors::tui::layer("sidebar")));
+    sidebar
+}
+
+fn appearance_menu(state: WindowState) {
+    if state.menu_open.get_untracked() || state.setup.editing_ssh.get_untracked() {
+        return;
+    }
+    state.menu_open.set(true);
+    state.setup.await_result(async move {
+        let answer = alert_dialog()
+            .action_sheet()
+            .title("Appearance")
+            .action("system", "System")
+            .action("light", "Light")
+            .action("dark", "Dark")
+            .cancel("cancel", "Cancel")
+            .show()
+            .await;
+        state.menu_open.set(false);
+        let mode = match answer.ok().and_then(|a| a.action).as_deref() {
+            Some("system") => Some(Appearance::System),
+            Some("light") => Some(Appearance::Light),
+            Some("dark") => Some(Appearance::Dark),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            state.setup.set_appearance(mode);
+        }
+        state.focus_terminal();
+    });
 }
 
 fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
@@ -248,11 +288,11 @@ fn machine_section(state: WindowState, machine: ReadSignal<Machine>) -> View {
                                 .accessibility_elements_hidden(true)
                                 .text_color(move || {
                                     if connected.get() {
-                                        AdaptiveColor::rgb(0x517c61, 0x90ad94)
+                                        colors::RUNNING
                                     } else if error.with(Option::is_some) {
-                                        AdaptiveColor::rgb(0xa44151, 0xd57f8c)
+                                        colors::FAILED
                                     } else {
-                                        AdaptiveColor::rgb(0x667588, 0x646e7d)
+                                        colors::MUTED
                                     }
                                 }),
                         )
@@ -449,7 +489,7 @@ fn terminal_row(
                 .with(|selected| selected.as_ref() == Some(&target))
         })
     };
-    view()
+    let row_view = view()
         .role(AccessibilityRole::Button)
         .label(move || row.with(|row| row.name.clone()))
         .optional_hint(move || {
@@ -535,20 +575,19 @@ fn terminal_row(
                 .min_w(px(0.0))
                 .truncate()
                 .text_size(px(14.0))
-                .text_color(move || {
-                    if selected.get() {
-                        colors::TEXT
-                    } else {
-                        AdaptiveColor::rgb(0x344154, 0xcad4e3)
-                    }
-                }),
+                .text_color(colors::DIRECTORY),
         )
         .child(
             text(move || status.get())
                 .flex_shrink_0()
                 .text_size(px(11.0))
                 .text_color(move || activity.get().color()),
-        )
+        );
+    #[cfg(feature = "tui")]
+    let row_view = row_view.when(settings().frontend.is_tui(), |row| {
+        row.child(when(selected, || colors::tui::layer("selected")))
+    });
+    row_view
 }
 
 fn terminal_menu(
@@ -667,7 +706,7 @@ fn plus_icon() -> impl IntoElement {
     if settings().frontend.is_tui() {
         return tui_button_face("✚").into_element();
     }
-    let stroke = colors::TEXT;
+    let stroke = colors::ACCENT;
     view()
         .relative()
         .size(px(10.0))
@@ -695,7 +734,7 @@ fn plus_icon() -> impl IntoElement {
 
 pub(super) fn tui_button_face(label: &'static str) -> Text {
     text(label)
-        .text_color(colors::TEXT)
+        .text_color(colors::ACCENT)
         .font_weight(FontWeight::BOLD)
         .accessibility_elements_hidden(true)
 }

@@ -1,3 +1,4 @@
+use super::colors;
 use crate::core::Terminal;
 use nsh_core::prelude::AdaptiveColor;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,6 +28,7 @@ pub(super) enum Activity {
     Unreported,
     Idle,
     Working,
+    Queued,
     Blocked,
     Done,
     Error,
@@ -62,6 +64,7 @@ impl Activity {
         match state {
             Some("idle") => Self::Idle,
             Some("working") => Self::Working,
+            Some("queued") => Self::Queued,
             Some("blocked") => Self::Blocked,
             Some("done") => Self::Done,
             Some("error") => Self::Error,
@@ -74,6 +77,7 @@ impl Activity {
             Self::Unreported => None,
             Self::Idle => Some("Idle"),
             Self::Working => Some("Working"),
+            Self::Queued => Some("Queued"),
             Self::Blocked => Some("Needs attention"),
             Self::Done => Some("Done"),
             Self::Error => Some("Error"),
@@ -81,15 +85,15 @@ impl Activity {
     }
 
     pub(super) fn color(self) -> AdaptiveColor {
-        let (light, dark) = match self {
-            Self::Unreported => (0x596778, 0x666c76),
-            Self::Idle => (0x415e4d, 0x89a491),
-            Self::Working => (0x235d7b, 0x79b8dd),
-            Self::Blocked => (0x794c11, 0xe0b575),
-            Self::Done => (0x155bbb, 0x80b6ff),
-            Self::Error => (0x9a394b, 0xe68c96),
-        };
-        AdaptiveColor::rgb(light, dark)
+        match self {
+            Self::Unreported => colors::MUTED,
+            Self::Idle => colors::IDLE,
+            Self::Working => colors::RUNNING,
+            Self::Queued => colors::QUEUED,
+            Self::Blocked => colors::BLOCKED,
+            Self::Done => colors::COMPLETED,
+            Self::Error => colors::FAILED,
+        }
     }
 }
 
@@ -112,6 +116,7 @@ mod tests {
         assert_eq!(Activity::for_terminal(&t), Activity::Done);
         for (state, expected) in [
             ("working", Activity::Working),
+            ("queued", Activity::Queued),
             ("blocked", Activity::Blocked),
             ("error", Activity::Error),
         ] {

@@ -1,9 +1,9 @@
 use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
-use nsh_platform_linux::{AppOptions, AppSource, Root, run_app};
+use nsh_platform_linux::{AppOptions, AppSource, run_app};
 #[cfg(target_os = "macos")]
-use nsh_platform_macos::{AppOptions, AppSource, AssetBase, Root, run_app};
+use nsh_platform_macos::{AppOptions, AppSource, AssetBase, run_app};
 
 #[cfg(target_os = "macos")]
 pub(crate) fn update_assets() -> Option<AssetBase> {
@@ -21,7 +21,7 @@ pub(crate) fn update_assets() -> Option<AssetBase> {
 
 pub fn run() -> ExitCode {
     let app_id = "org.minifish.herdrlet";
-    let root = Root::of::<crate::ui::App>();
+    let root = crate::ui::root();
     #[cfg(target_os = "macos")]
     let root = root.app_id(app_id);
     let options = AppOptions {

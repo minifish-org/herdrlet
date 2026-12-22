@@ -26,14 +26,15 @@ use crossterm::{
 use nsh_core::{geometry::px, platform::ColorScheme};
 use nsh_ghostty::{LINE_HEIGHT, TUI_CELL_WIDTH};
 use nsh_platform_tui::{
-    App, AppOptions, AppView, CellSize, ColorDepth, Input, Modifiers, MouseButton, MouseInput,
-    MouseKind, Root, RunEvent, run_app,
+    App, AppOptions, CellSize, ColorDepth, Input, Modifiers, MouseButton, MouseInput, MouseKind,
+    RunEvent, run_app,
 };
 use ratatui_core::terminal::Terminal;
 use ratatui_crossterm::CrosstermBackend;
 use terminal_colorsaurus::{QueryOptions, ThemeMode, color_palette};
 
-static COLORS: OnceLock<(u32, u32)> = OnceLock::new();
+// In reduced color modes the outer terminal owns the default colors.
+static OUTER_COLORS: OnceLock<(u32, u32)> = OnceLock::new();
 static FOCUSED: AtomicBool = AtomicBool::new(true);
 
 pub(crate) fn focused() -> bool {
@@ -47,16 +48,35 @@ pub(crate) fn bell() {
 }
 
 pub(crate) fn display(dark: bool) -> crate::core::Display {
-    let (fg, bg) = COLORS
-        .get()
-        .copied()
-        .unwrap_or_else(|| nsh_ghostty::default_colors(dark));
     let cell = crossterm::terminal::window_size().ok().and_then(|s| {
         let w = u32::from(s.width).checked_div(u32::from(s.columns))?;
         let h = u32::from(s.height).checked_div(u32::from(s.rows))?;
         (w > 0 && h > 0).then_some([w, h])
     });
-    crate::core::Display { fg, bg, cell }
+    let mut display = crate::ui::palette::display(dark, cell);
+    if let Some(&(fg, bg)) = OUTER_COLORS.get() {
+        display.fg = fg;
+        display.bg = bg;
+        display.cursor = fg;
+    }
+    display
+}
+
+fn color_depth(term: &str, colorterm: &str, no_color: bool) -> ColorDepth {
+    if no_color || term == "dumb" || term.ends_with("-mono") {
+        ColorDepth::Monochrome
+    } else if colorterm.eq_ignore_ascii_case("truecolor")
+        || colorterm.eq_ignore_ascii_case("24bit")
+        || term.contains("direct")
+        || term.ends_with("-truecolor")
+        || matches!(term, "xterm-ghostty" | "xterm-kitty")
+    {
+        ColorDepth::TrueColor
+    } else if term.contains("256color") {
+        ColorDepth::Ansi256
+    } else {
+        ColorDepth::Ansi16
+    }
 }
 
 pub(crate) fn run() -> io::Result<()> {
@@ -68,39 +88,48 @@ pub(crate) fn run() -> io::Result<()> {
     }
 
     let mut options = AppOptions::default();
-    if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
-        options.capabilities.colors = ColorDepth::Monochrome;
-    }
+    let depth = color_depth(
+        &std::env::var("TERM").unwrap_or_default(),
+        &std::env::var("COLORTERM").unwrap_or_default(),
+        std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()),
+    );
+    options.capabilities.colors = depth;
     #[cfg(target_os = "macos")]
     {
         options.clipboard = Some(std::sync::Arc::new(clipboard::MacClipboard));
     }
     // One Ghostty row maps to one row in the outer terminal.
     options.cells = CellSize::new(px(TUI_CELL_WIDTH), px(LINE_HEIGHT)).map_err(io::Error::other)?;
-    // Give NSH the outer terminal palette so its selection bands fit the theme.
+    // Query the terminal once, before crossterm takes ownership of input.
     let mut query = QueryOptions::default();
     query.timeout = Duration::from_millis(100);
     if let Ok(palette) = color_palette(query) {
-        let rgb = |(r, g, b)| u32::from_be_bytes([0, r, g, b]);
-        let _ = COLORS.set((
-            rgb(palette.foreground.scale_to_8bit()),
-            rgb(palette.background.scale_to_8bit()),
-        ));
         options.capabilities.background = match palette.theme_mode() {
             ThemeMode::Light => ColorScheme::Light,
             ThemeMode::Dark => ColorScheme::Dark,
         };
-        options.capabilities.background_color = Some(palette.background.scale_to_8bit().into());
-        options.capabilities.foreground_color = Some(palette.foreground.scale_to_8bit().into());
+        if depth != ColorDepth::TrueColor {
+            let fg = palette.foreground.scale_to_8bit();
+            let bg = palette.background.scale_to_8bit();
+            let rgb = |(r, g, b)| u32::from_be_bytes([0, r, g, b]);
+            let _ = OUTER_COLORS.set((rgb(fg), rgb(bg)));
+            options.capabilities.background_color = Some(bg.into());
+            options.capabilities.foreground_color = Some(fg.into());
+        }
+    } else if let Ok(colors) = std::env::var("COLORFGBG")
+        && let Some("7" | "15") = colors.rsplit(';').next()
+    {
+        options.capabilities.background = ColorScheme::Light;
     }
-    let mut view = AppView::new(options);
+    let (mut view, backend) =
+        crate::ui::palette::tui::app_view(options, CrosstermBackend::new(io::stdout()))?;
     let failure = Rc::new(RefCell::new(None));
     let reported = failure.clone();
     view.on_app_error(move |error| *reported.borrow_mut() = Some(error.to_string()));
-    view.load(App::Rust(Root::of::<crate::ui::App>()))?;
+    view.load(App::Rust(crate::ui::root()))?;
 
     let _session = Session::enter()?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let mut terminal = Terminal::new(backend)?;
     run_app(&mut terminal, &mut view, |timeout| {
         if failure.borrow().is_some() {
             return Ok(RunEvent::Exit);
@@ -252,17 +281,29 @@ fn key_name(code: KeyCode) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppOptions, AppView, CellSize, LINE_HEIGHT, TUI_CELL_WIDTH};
+    use super::{AppOptions, CellSize, LINE_HEIGHT, TUI_CELL_WIDTH};
     use nsh_core::prelude::*;
     use nsh_ghostty::{
         GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent, TUI_SCROLLBAR_COLS,
         ghostty_terminal,
     };
-    use nsh_platform_tui::{App, Root};
+    use nsh_platform_tui::{App, AppView, Root};
     use ratatui_core::{backend::TestBackend, terminal::Terminal};
     use std::time::{Duration, Instant};
 
     const ROW: &str = "ROW 32 xxxxxxxxxxxxxxxxxxxxxxxx!";
+
+    #[test]
+    fn respect_the_outer_terminals_color_depth() {
+        use super::{ColorDepth::*, color_depth};
+        assert_eq!(color_depth("xterm-256color", "truecolor", true), Monochrome);
+        assert_eq!(color_depth("dumb", "truecolor", false), Monochrome);
+        assert_eq!(color_depth("xterm", "", false), Ansi16);
+        assert_eq!(color_depth("screen-256color", "", false), Ansi256);
+        assert_eq!(color_depth("tmux-256color", "24bit", false), TrueColor);
+        assert_eq!(color_depth("xterm-direct", "", false), TrueColor);
+        assert_eq!(color_depth("xterm-256color", "TrueColor", false), TrueColor);
+    }
 
     #[component]
     fn FullRow() -> impl IntoElement {

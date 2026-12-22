@@ -1,8 +1,5 @@
-use nsh_platform_ios::{AppOptions, AppSource, Root, run_app};
+use nsh_platform_ios::{AppOptions, AppSource, run_app};
 
 pub fn run() -> ! {
-    run_app(
-        AppSource::Rust(Root::of::<crate::ui::App>()),
-        AppOptions::default(),
-    )
+    run_app(AppSource::Rust(crate::ui::root()), AppOptions::default())
 }

@@ -300,6 +300,9 @@ pub(super) fn find_bar(state: WindowState) -> impl IntoElement {
                 .px(px(7.0))
                 .text_size(px(13.0))
                 .text_color(colors::TEXT)
+                .placeholder_color(|| color(colors::MUTED))
+                .caret_color(|| color(colors::ACCENT))
+                .selection_color(|| color(colors::SELECTED))
                 .bg(colors::FIELD)
                 .rounded(px(5.0)),
         )

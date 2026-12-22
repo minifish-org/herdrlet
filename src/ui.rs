@@ -3,7 +3,7 @@ mod alerts;
 mod connection;
 #[cfg(feature = "mobile")]
 mod mobile;
-mod palette;
+pub(crate) mod palette;
 mod paste;
 mod recovery;
 mod sidebar;
@@ -40,7 +40,7 @@ use crate::{
         AttachRequest, Attachment, Display, Grid, Label, Listing, Terminal, ViewerCommand,
         ViewerEvent, start_shell,
     },
-    hosts::{DesktopPreferences, Host, TerminalTarget},
+    hosts::{DesktopPreferences, Host, Hosts, TerminalTarget},
     wire::Endpoint,
 };
 
@@ -61,6 +61,7 @@ struct Settings {
     runtime: Handle,
     endpoint: Option<Endpoint>,
     frontend: Frontend,
+    saved: Hosts,
 }
 
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
@@ -70,6 +71,7 @@ pub fn configure(runtime: Handle, endpoint: Option<Endpoint>, frontend: Frontend
         runtime,
         endpoint,
         frontend,
+        saved: Hosts::load().unwrap_or_default(),
     });
 }
 
@@ -77,6 +79,12 @@ fn settings() -> &'static Settings {
     SETTINGS
         .get()
         .expect("configured before creating the window")
+}
+
+pub(crate) fn root() -> nsh_core::element::Root {
+    nsh_core::element::Root::of::<App>()
+        .tokens(colors::tokens())
+        .appearance(settings().saved.appearance)
 }
 
 #[component]
@@ -603,12 +611,7 @@ impl WindowState {
 }
 
 fn native_display(dark: bool, cell: CellMetrics, scale: f32) -> Display {
-    let (fg, bg) = nsh_ghostty::default_colors(dark);
-    Display {
-        fg,
-        bg,
-        cell: Some(cell.pixels(scale)),
-    }
+    colors::display(dark, Some(cell.pixels(scale)))
 }
 
 #[component]
@@ -860,6 +863,16 @@ fn ClientWindow() -> impl IntoElement {
             .when(mobile, |header| header.child(alerts::banner(state, banner)))
             .z_index(2),
         );
+    #[cfg(feature = "tui")]
+    let body = body.when(settings().frontend.is_tui(), |body| {
+        body.child(dynamic(move || {
+            colors::tui::layer(if setup.editing_ssh.get() {
+                "panel"
+            } else {
+                "page"
+            })
+        }))
+    });
     if mobile {
         view()
             .flex_1()
@@ -895,7 +908,7 @@ fn window_header(
     let mobile = settings().frontend.is_mobile();
     let tui = settings().frontend.is_tui();
     let narrow_mobile = move || mobile && !sidebar_fits.get();
-    let stroke = colors::MUTED;
+    let stroke = colors::ACCENT;
     view()
         .absolute()
         .top(px(0.0))
@@ -994,7 +1007,14 @@ fn terminal_panel(
                 .flex_1()
                 .min_h(px(0.0))
                 .overflow_hidden()
-                .when(tui, |panel| terminal_tools::tui_keys(panel, state.terminal))
+                .when(tui, |panel| {
+                    #[cfg(feature = "tui")]
+                    let panel = panel.child(when(
+                        move || state.selected.with(Option::is_some),
+                        || colors::tui::layer("terminal"),
+                    ));
+                    terminal_tools::tui_keys(panel, state.terminal)
+                })
                 .when(terminal_tools::enabled(), |panel| {
                     #[cfg(target_os = "macos")]
                     let panel = panel
@@ -1089,6 +1109,7 @@ fn terminal_panel(
         )
         .child(
             view()
+                .bg(colors::PANEL)
                 .min_h(px(23.0))
                 .when(terminal_tools::enabled(), |footer| footer.h(px(27.0)))
                 .flex_row()
@@ -1352,8 +1373,9 @@ mod tests {
                 2.
             ),
             Display {
-                fg: 0x1b2331,
-                bg: 0xf8f9fb,
+                fg: 0x5c6166,
+                bg: 0xfcfcfc,
+                cursor: 0xa04700,
                 cell: Some([16, 36])
             }
         );
@@ -1368,8 +1390,9 @@ mod tests {
                 3.
             ),
             Display {
-                fg: 0xebf0f8,
-                bg: 0x161922,
+                fg: 0xbfbdb6,
+                bg: 0x10141c,
+                cursor: 0xe6b450,
                 cell: Some([23, 54])
             }
         );

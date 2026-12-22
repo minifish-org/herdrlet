@@ -50,7 +50,9 @@ You can also build both frontends with `--features tui` and select the TUI with 
 
 ## Connect and use
 
-The Mac, iPhone, and iPad apps follow system appearance while open. They also tell Core the foreground, background and physical cell size so programs such as Codex can adapt their own colors. Native views also protect low-contrast text when a program keeps an old color after a theme change. The TUI detects light or dark from the outer terminal at startup and uses dark when the terminal does not report its background. Restart the TUI to refresh its interface palette after changing the outer theme.
+Herdrlet uses Ayu Light and Ayu Dark. Right-click **Hosts** on Mac or in the TUI, or long-press it on iPhone or iPad, to choose **System** (default), **Light** or **Dark**. Changes apply immediately and the app remembers the choice.
+
+In System mode, Mac, iPhone and iPad follow live appearance changes. The TUI checks the outer terminal at startup and falls back to dark if the background is unknown. It uses true color when advertised, respects `NO_COLOR` and adapts to lower color depths. Programs can override the terminal defaults.
 
 The sidebar groups terminals by the machine where they run.
 

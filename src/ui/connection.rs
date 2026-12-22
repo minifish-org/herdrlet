@@ -105,7 +105,7 @@ enum LocalStart {
 
 impl ConnectionSetup {
     pub(super) fn new(explicit: Option<Endpoint>) -> Self {
-        let saved = Hosts::load().unwrap_or_default();
+        let saved = settings().saved.clone();
         let default_local = || Endpoint::local_default().map_err(|error| error.to_string());
         let (local, explicit_host) = match explicit {
             Some(endpoint @ Endpoint::Local(_)) => (Ok(endpoint), Some(Host::Local)),
@@ -167,6 +167,14 @@ impl ConnectionSetup {
             });
             (saved.desktop.unwrap_or_default(), target.cloned())
         })
+    }
+
+    pub(super) fn set_appearance(self, appearance: nsh_core::platform::Appearance) {
+        set_color_scheme(appearance);
+        if let Err(e) = self.saved.with(|saved| saved.save_appearance(appearance)) {
+            self.save_error
+                .replace(Some(format!("Couldn’t save appearance ({e})")));
+        }
     }
 
     pub(super) fn save_desktop(self, value: DesktopPreferences) {
@@ -684,6 +692,9 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         .h(px(if mobile { 44.0 } else { 38.0 }))
         .px(px(10.0))
         .rounded(px(7.0))
+        .placeholder_color(|| color(colors::MUTED))
+        .caret_color(|| color(colors::ACCENT))
+        .selection_color(|| color(colors::SELECTED))
         .bg(colors::FIELD)
         .text_size(px(15.0))
         .text_color(colors::TEXT);
@@ -735,7 +746,7 @@ pub(super) fn panel(state: WindowState) -> impl IntoElement {
         .px(px(24.0))
         .items_center()
         .justify_center()
-        .bg(colors::BACKGROUND)
+        .bg(colors::PANEL)
         .child(
             form.child(
                 actions.child(action("Cancel", cancel)).child(

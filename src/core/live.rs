@@ -98,11 +98,7 @@ async fn interactive_resume_resize_and_shared_labels() {
         rows: 38,
     };
     let small = Grid { cols: 42, rows: 20 };
-    let display = Display {
-        fg: 0x1b2331,
-        bg: 0xf8f9fb,
-        cell: Some([16, 36]),
-    };
+    let display = crate::ui::palette::display(false, Some([16, 36]));
     // The preferred directory is data, even with shell metacharacters.
     let preferred = host.0.join("it's 中文 $(false)");
     fs::create_dir(&preferred).unwrap();

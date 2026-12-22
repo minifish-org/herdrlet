@@ -656,13 +656,17 @@ impl Grid {
 pub struct Display {
     pub fg: u32,
     pub bg: u32,
+    pub cursor: u32,
     pub cell: Option<[u32; 2]>,
 }
 
 impl Display {
     fn json(self) -> Value {
-        let fg = format!("#{:06x}", self.fg);
-        let mut facts = json!({"fg": fg, "bg": format!("#{:06x}", self.bg), "cursor": fg});
+        let mut facts = json!({
+            "fg": format!("#{:06x}", self.fg),
+            "bg": format!("#{:06x}", self.bg),
+            "cursor": format!("#{:06x}", self.cursor),
+        });
         if let Some(cell) = self.cell {
             facts["cell"] = json!(cell);
         }

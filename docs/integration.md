@@ -30,11 +30,12 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 | Upstream | Pin | License |
 | --- | --- | --- |
 | NSH Rust APIs, AppKit, UIKit, GTK, and ratatui backends | [0.10.0](https://github.com/longbridge/nsh/releases/tag/v0.10.0) from crates.io, [`292a348`](https://github.com/longbridge/nsh/tree/292a3489fbffc1002c8f6b70df44212d704f5316) | Apache-2.0 |
-| nsh-ghostty | [Herdrlet binding, `bb338d1`](https://github.com/minifish-org/nsh-ghostty/tree/bb338d1cda8eb692b8ad8cb95375545a31011f73) | Apache-2.0 |
+| nsh-ghostty | [Herdrlet binding](https://github.com/minifish-org/nsh-ghostty) at `81d9c0810e8f7661045f862a60df221945db0d8c` | Apache-2.0 |
 | libghostty-vt | [1.0.1, `108cacb`](https://github.com/ghostty-org/ghostty/tree/108cacb17ed8990840cd14abfce43d8ed8503ca1) via the `ghostty-vt` and `ghostty-vt-sys` 0.9.0 Rust bindings | MIT upstream, Apache-2.0 bindings |
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
 | Mac clipboard and Option flags | objc2 0.6.5, objc2-foundation and objc2-app-kit 0.3.2, block2 0.6.2, libc 0.2.191 | MIT for objc2, Foundation and block2, Zlib or Apache-2.0 or MIT for AppKit, MIT or Apache-2.0 for libc |
 | Mobile SSH and Keychain | [russh 0.66.1](https://github.com/Eugeny/russh/tree/v0.66.1) with ring, [security-framework 3.7.0](https://docs.rs/security-framework/3.7.0/security_framework/) | Apache-2.0 (russh), MIT or Apache-2.0 (security-framework) |
+| Ayu palette reference | [ayu 9.1.0, `38fc9f5`](https://github.com/ayu-theme/ayu-colors/tree/38fc9f521ed30c130a7acd8261de2239e8b1989e/themes) | MIT |
 | Terminal appearance detection | [terminal-colorsaurus 1.0.3](https://docs.rs/terminal-colorsaurus/1.0.3/terminal_colorsaurus/) | MIT or Apache-2.0 |
 | App update verification and installation | [nsh-updater 0.10.0](https://docs.rs/nsh-updater/0.10.0/nsh_updater/) | Apache-2.0 |
 
@@ -112,7 +113,8 @@ On an iPhone 17 simulator running iOS 27.2, XCUITest long-pressed the SSH fixtur
 [Herdr App 0.1.21](https://github.com/herdrdev/herdr-app/tree/v0.1.21) provided the interaction reference. Herdrlet uses the [Core protocol](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/README.md) and [shared label conventions](https://github.com/herdrdev/herdr-app/blob/v0.1.21/docs/labels.md) directly.
 
 - **Display.** Launch and attach requests include the actual foreground, background, cursor and physical cell dimensions when available. Changed values use FACTS. FOCUS follows the foreground terminal, including its Find field. The binding suppresses the equivalent in-band reports. On a Retina Mac, a disposable 85×32 terminal reported 16×36 pixels per cell and 1360×1152 pixels for the grid via CSI 16 t and CSI 14 t.
-- **Colors.** Light ANSI 7 and 15 are `#5f6068` and `#111214`. A running Codex 0.177.4 redrew the draft background as `#eeeff0` on `#f8f9fb`. Programs can leave old RGB cells behind after a theme change. Native text with one default and one explicit color uses NSH contrast protection below 4.5:1 before faint styling. Explicit color pairs, block graphics and the recorded stream stay intact. The TUI samples the outer colors at startup.
+- **Colors.** The editor foreground and background, sidebar and panel use Ayu's editor and UI colors. Herdrlet adjusts small labels and light ANSI colors for contrast and uses translucent amber selections. The NSH root supplies the appearance and tokens for Canvas, the TUI and the Core display facts. Ghostty changes its defaults without clearing OSC 4, 10, 11 or 12 overrides. Explicit RGB pairs and block graphics retain their colors. For unpaired text below 4.5:1, Canvas and true-color TUI adjust only the displayed ink.
+- **TUI.** NSH 0.10 reduces text to named hues even with 24-bit output. The binding passes exact foreground/background pairs through literal cell fills. Herdrlet resolves them on the visible terminal and tints NSH's final text selection. NSH still handles layout, scrolling, input and drawing. In System mode, the TUI samples the outer palette at startup and checks `COLORFGBG` if the query fails. Use `COLORTERM=truecolor` for a capable terminal that does not advertise it. Without true color, NSH uses the outer palette and available depth.
 - **Shared input.** Every attachment accepts input. Sidebar selection, keyboard switching and notification clicks use the same path. Automatic recovery and Mac relaunch set `resumed` on `terminal.attach`. If another client is active, decode the initial paint at the grid returned by Core, then fit the local pane. The temporary layout and automatic focus do not claim the other client’s size. Typing, a subsequent focus gain or a resize makes the client active under [Core’s viewer rules](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/crates/herdr-core/src/viewers.rs).
 - **Recovery.** Recheck the Core ID, address, creation time and PID. Retry transient failures at 0.25, 0.5, 1, 2, 4, 8 and 15 seconds. A disconnect discards pending input and uploads. Restoring a saved Mac selection alone leaves the read marker unchanged. Viewing an actual paint in the foreground advances `herdr.seen` at most once per visible turn. Pinning changes only `herdr.pinned`. The SSH logout warning requires an explicit false value in the hello response.
 - **Input.** AppKit supplies left and right Option flags through an app-local event monitor. Ghostty encodes the keys. Live OSC 8 targets and visible HTTP(S) links support Command-click. Core 0.1.23 omits hidden OSC 8 targets from the initial replay. Finder file URLs and plain clipboard text follow separate paths. The new-shell shortcut passes the reported directory as a separate argument to a host-side check before issuing a single run request.
@@ -204,7 +206,7 @@ The updater and mobile SSH client now share `curve25519-dalek` 5.1.0, removing 4
 
 Use `cargo tree --locked --all-features -i nsh-core` in Herdrlet to check that the binding and platform backends resolve the same NSH types.
 
-Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `bb338d1`.
+Run the following in a separate clone of [nsh-ghostty](https://github.com/minifish-org/nsh-ghostty) at `81d9c08`.
 
 ```sh
 cargo fmt --all -- --check
@@ -213,7 +215,7 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-The pinned binding passed 21 unit tests and 16 public component tests on Apple Silicon. They cover desktop focus, the handoff from local selection to application mouse tracking, Command-C encoding, split OSC 52 writes, a mid-redraw history clear, mouse tracking in the cell widget, composition and automatic replies. Herdrlet's `scrollbar_leaves_the_last_column_and_next_row_intact` test checks rendered cells with the NSH TUI backend.
+The pinned binding passed 23 unit tests and 16 public component tests on Apple Silicon. They cover desktop focus, the handoff from local selection to application mouse tracking, Command-C encoding, split OSC 52 writes, a mid-redraw history clear, mouse tracking in the cell widget, composition and automatic replies. Herdrlet's `scrollbar_leaves_the_last_column_and_next_row_intact` and `true_color_survives_hover_and_live_appearance_changes` tests check the NSH TUI's rendered cells, including selection and a program-defined swatch.
 
 Run `cargo test --locked --no-default-features --features tui tui_drag_in_a_single_frame` to reproduce a fast drag in a terminal inside two scroll views. On binding `5707117` the first move could start a parent scroll before the next draw acknowledged the terminal's responder claim. The program saw a press at column 20 and a release at 12. With NSH pan activation on the tracking layer, it receives the press at 20, movements at 12 and 5, and one release at 4. The agent checks run this test with both the locked binding and a local override.
 
