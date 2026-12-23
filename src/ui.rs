@@ -1087,6 +1087,14 @@ fn terminal_panel(
                 .child(when(
                     move || state.selected.with(Option::is_some),
                     move || {
+                        let terminal = dynamic(move || terminal_view(state, input_blocked));
+                        // AppKit can scroll the focused input into view while the
+                        // old grid is still wider than the newly opened sidebar
+                        // allows. Clip the temporary grid without a second scroll
+                        // offset. Ghostty owns scrolling inside the Mac terminal.
+                        if cfg!(target_os = "macos") && !tui {
+                            return terminal;
+                        }
                         // Only the terminal's own scrollbar should reserve cells.
                         // A larger replay grid can overflow on either axis.
                         scroll()
@@ -1106,8 +1114,9 @@ fn terminal_panel(
                                         px(state.cell.get().height
                                             * (f32::from(state.measured_viewport().rows) + 0.1))
                                     })
-                                    .child(dynamic(move || terminal_view(state, input_blocked))),
+                                    .child(terminal),
                             )
+                            .into_element()
                     },
                 ))
                 .child(when(

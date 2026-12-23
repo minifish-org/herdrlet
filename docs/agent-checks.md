@@ -31,7 +31,7 @@ Only the temporary manifest gets the offline override. The [binding checks](inte
 | nsh-ghostty | Desktop focus, Shift to plain selection, mouse-up beyond the last movement, wide text, wrapping, IME commit, bracketed paste and split OSC 52 writes during redraws. |
 | Herdrlet Rust tests | The nested scroll views deliver a complete drag between draws. The regression checks exact press, movement and release bytes. |
 | Standalone TUI | Consecutive shell commands, history and Pi scrolling, Codex selection and F2, multiline paste and editing, resize, switching, Shift+F2, F10 and reattachment with both drafts and original processes intact. |
-| Mac GUI | Typing, zoom, AppKit marked text and Chinese commit, Shift to plain drag, Find focus, multiline selection in both directions and input routing after a switch. |
+| Mac GUI | Typing, zoom, AppKit marked text and Chinese commit, Shift to plain drag, Find focus, multiline selection in both directions and input routing after a switch. A shell fixture checks that reopening the sidebar restores the visible left edge as well as the PTY grid. |
 | Disposable desktop | Exact clipboard contents after shell, Codex and Pi selections. Each copy starts with an unrelated value. GUI paste preserves indentation and the insertion point without duplication or submission. |
 
 ## Additional checks for affected features

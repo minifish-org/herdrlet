@@ -321,7 +321,7 @@ class Mac:
         print(*args, file=self.proc.stdin, flush=True)
         require(select.select([self.proc.stdout], [], [], 5)[0], "AppKit driver stalled")
         reply = self.proc.stdout.readline().strip()
-        if args[0] == "window":
+        if args[0] in ("window", "terminal"):
             return None if reply == "waiting" else tuple(map(float, reply.split()))
         if args[0] == "find":
             return reply == "yes"
@@ -331,6 +331,39 @@ class Mac:
         codes = {"1": 18, "2": 19, "3": 20, "4": 21, "=": 24, "0": 29,
                  "f": 3, "c": 8, "v": 9, "\x1b": 53}
         self.step("key", codes[char], char, int(cmd))
+
+    def sidebar(self):
+        # The PTY can have the correct grid while the native clip view
+        # still hides the first columns. Inspect both after the resize.
+        def toggle(x):
+            self.step("point", 1, x, 18, 0)
+            time.sleep(0.05)
+            self.step("point", 2, x, 18, 0)
+
+        initial = self.f.grid("shell")
+        self.step("resize", 1260, 776)
+        wait(lambda: self.f.grid("shell")[0] > 112, "Mac wide terminal")
+        original = self.f.grid("shell")
+        rect = wait(lambda: self.step("terminal"), "Mac terminal frame")
+        require(rect[0] > 100 and rect[2] == 0, f"Mac initial frame {rect}")
+        toggle(201)
+        wait(lambda: self.f.grid("shell")[0] > original[0], "Mac hide sidebar")
+        expanded = self.step("terminal")
+        require(expanded[0] < rect[0] and expanded[1] > rect[1], f"Mac expanded frame {expanded}")
+        # A full-screen program can leave its hidden cursor at the right
+        # edge. The focused input follows it while the old grid is wider.
+        self.f.hc("send", "shell", r"printf '\033[?1049h\033[?25l\033[2J\033[999;999H\033[4DEDGE!'; "
+                  r"read -r reply; printf '\033[?25h\033[?1049l'")
+        wait(lambda: self.f.read("shell").rstrip().endswith("EDGE!"), "Mac right edge")
+        time.sleep(0.1)
+        toggle(98)
+        wait(lambda: self.f.grid("shell") == original, "Mac show sidebar")
+        restored = self.step("terminal")
+        require(restored == rect, f"Mac restored frame {restored}, expected {rect}")
+        self.f.hc("keys", "shell", "enter")
+        self.step("resize", self.width, self.height)
+        wait(lambda: self.f.grid("shell") == initial, "Mac restore window")
+        print("PASS Mac sidebar restores the visible terminal and grid", flush=True)
 
     def select(self, name):
         self.key(str(NAMES.index(name) + 1), True)
@@ -445,6 +478,7 @@ class Mac:
 
     def exercise(self):
         self.select("shell")
+        self.sidebar()
         if self.clipboard:
             self.copy("shell", "SHELL_" + LINE)
             self.paste("shell", "SHELL_" + LINE)

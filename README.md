@@ -54,6 +54,8 @@ Herdrlet uses Ayu Light and Ayu Dark. Right-click **Hosts** on Mac or in the TUI
 
 In System mode, Mac, iPhone and iPad follow live appearance changes. The TUI checks the outer terminal at startup and falls back to dark if the background is unknown. It uses true color when advertised, respects `NO_COLOR` and adapts to lower color depths. Programs can override the terminal defaults.
 
+The Mac app and TUI display live inline images sent with the Kitty graphics protocol. The TUI uses colored half-blocks, so animations also work in terminals without native image support. For more detail, use a larger terminal window with true color.
+
 Native windows use the system UI font. The embedded terminal starts at 14 pt in [JetBrains Mono NL](https://github.com/JetBrains/JetBrainsMono), the edition without programming ligatures. Chinese and emoji use system fallback fonts. The TUI uses the outer terminal’s font and size.
 
 On Mac, right-click **Hosts** and choose **Terminal Font…**. On iPhone and iPad, long-press **Hosts** to find the same option. Enter an installed monospaced family and a size from 8 to 32, such as `Menlo 16`. **Reset** restores both defaults. On Mac, ⌘0 resets only the size. Text scaling applies on top of the saved size. Custom fonts use their own ligature settings.

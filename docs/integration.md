@@ -30,7 +30,7 @@ Choose the same fixture and check the disconnected output and unchanged PID. To 
 | Upstream | Pin | License |
 | --- | --- | --- |
 | NSH Rust APIs, AppKit, UIKit, GTK, and ratatui backends | [0.10.0](https://github.com/longbridge/nsh/releases/tag/v0.10.0) from crates.io, [`292a348`](https://github.com/longbridge/nsh/tree/292a3489fbffc1002c8f6b70df44212d704f5316) | Apache-2.0 |
-| nsh-ghostty | [Herdrlet binding](https://github.com/minifish-org/nsh-ghostty) at `a30f5ef0cf1672b52a3c453c31fb4599729d7d4c` | Apache-2.0 |
+| nsh-ghostty | [Herdrlet binding](https://github.com/minifish-org/nsh-ghostty) at `abefe553f2a4cd749d1f6fd1b678fcbf7803f6c7` | Apache-2.0 |
 | libghostty-vt | [1.0.1, `108cacb`](https://github.com/ghostty-org/ghostty/tree/108cacb17ed8990840cd14abfce43d8ed8503ca1) via the `ghostty-vt` and `ghostty-vt-sys` 0.9.0 Rust bindings | MIT upstream, Apache-2.0 bindings |
 | Herdr Core | [0.1.23, `d214843`](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), installed independently | Apache-2.0 |
 | Mac clipboard and Option flags | objc2 0.6.5, objc2-foundation and objc2-app-kit 0.3.2, block2 0.6.2, libc 0.2.191 | MIT for objc2, Foundation and block2, Zlib or Apache-2.0 or MIT for AppKit, MIT or Apache-2.0 for libc |
@@ -67,6 +67,14 @@ The suite includes the desktop, TUI and single-frame drag tests. Skip separate d
 ## Regression notes
 
 The following sections document specific bugs, fixtures and past results. Use a recipe only when it covers a gap in the checks above or helps reproduce a failure.
+
+### Live images and the Mac sidebar
+
+Ghostty decodes inline Kitty images and supplies their positions and layer order. The Mac GUI keeps the last loaded image visible until the replacement is ready. A resize can end synchronized output after a screen erase, so the binding holds the previous image through that gap. The TUI samples each visible cell twice and draws colored half-blocks while preserving text captions. File and shared-memory transfers are disabled.
+
+A full-screen program can hide the cursor at the right edge. When the sidebar opens, the focused native input briefly remains at the wider grid's last column. The outer scroll view could follow it and keep the first columns clipped after Core had already resized. The Mac GUI now clips the terminal directly in its panel. Ghostty handles scrollback. The TUI and mobile layouts retain their scroll views.
+
+The [Mac GUI check](agent-checks.md) uses a private shell to position the hidden cursor, clicks both sidebar buttons and compares the native terminal's position, width and visible origin with the initial values. Checking the Core grid alone missed this regression.
 
 ### Automatic terminal names
 
@@ -231,7 +239,7 @@ For ordinary Codex drags, compare the same mouse reports under `hc attach`. On C
 | Agent CLIs on macOS | Codex 0.177.1 navigated the sign-in menu. Claude Code 2.1.158 navigated the theme selector. Pi 1.9.1 edited an unsubmitted mixed ASCII, Chinese and emoji draft and preserved it across switching. Model calls and tool approvals were **NOT RUN**. |
 | iOS 27.2 | Xcode 27.2 built the ARM64 device and simulator release targets. The simulator package passed signature verification. A copy with a separate bundle ID opened the Hosts screen on an iPhone 18 Pro simulator. A UIKit keyboard fixture passed Backspace, marked text and Chinese commit. Touch selection and physical devices were **NOT RUN**. |
 
-The TUI supports application cursor mode and bracketed paste. Full Kitty keyboard reporting and graphics in the TUI remain unsupported.
+The 0.1.4 TUI supported application cursor mode and bracketed paste. That build lacked full Kitty keyboard reporting and image rendering. The current TUI [renders live images](#live-images-and-the-mac-sidebar). Full Kitty keyboard reporting remains unsupported.
 
 ## Earlier validation
 
@@ -253,7 +261,7 @@ Tested with Debian 13 ARM64 in Docker Desktop, Rust 1.97.0, Zig 0.17.0, and offi
 
 Linux socket discovery also passed without `HC_SOCKET` or `XDG_RUNTIME_DIR`, using `/run/user/<uid>`. The TUI showed distinct errors for an untrusted SSH host key and rejected authentication.
 
-The TUI displayed ANSI red and approximated arbitrary RGB through NSH's palette. Its cell renderer does not display Kitty graphics. Linux x86_64, Wayland, drag selection, live IME composition, interactive coding-agent sessions, and long-duration stability remain unverified. The TUI also passed the local input, resize, and reattach fixture on Apple Silicon macOS.
+The TUI displayed ANSI red and approximated arbitrary RGB through NSH's palette. Its cell renderer at the time did not display Kitty graphics. Linux x86_64, Wayland, drag selection, live IME composition, interactive coding-agent sessions, and long-duration stability remain unverified. The TUI also passed the local input, resize, and reattach fixture on Apple Silicon macOS.
 
 ### macOS acceptance
 

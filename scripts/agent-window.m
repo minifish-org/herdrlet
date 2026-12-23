@@ -2,6 +2,15 @@
 // No global event tap, accessibility permission, or production test interface.
 #import <AppKit/AppKit.h>
 
+static NSView *labelled(NSView *view, NSString *label) {
+    if ([view.accessibilityLabel isEqual:label]) return view;
+    for (NSView *child in view.subviews) {
+        NSView *match = labelled(child, label);
+        if (match) return match;
+    }
+    return nil;
+}
+
 static void step(NSString *line) {
     NSWindow *window = NSApp.keyWindow;
     if (!window) {
@@ -23,6 +32,17 @@ static void step(NSString *line) {
     double time = NSProcessInfo.processInfo.systemUptime;
     if ([args[0] isEqual:@"window"]) {
         printf("%g %g\n", size.width, size.height);
+        return;
+    } else if ([args[0] isEqual:@"resize"] && args.count == 3) {
+        [window setContentSize:NSMakeSize(args[1].doubleValue, args[2].doubleValue)];
+    } else if ([args[0] isEqual:@"terminal"]) {
+        NSView *pane = labelled(window.contentView, @"Terminal");
+        if (!pane) {
+            puts("waiting");
+            return;
+        }
+        NSRect rect = [pane convertRect:pane.bounds toView:window.contentView];
+        printf("%g %g %g\n", NSMinX(rect), NSWidth(rect), NSMinX(pane.visibleRect));
         return;
     } else if ([args[0] isEqual:@"find"]) {
         NSTextView *editor = (id)window.firstResponder;

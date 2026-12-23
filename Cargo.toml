@@ -19,7 +19,7 @@ crossterm = { version = "0.29", features = ["use-dev-tty"], optional = true }
 nsh-base = { version = "=0.10.0", default-features = false }
 nsh-core = "=0.10.0"
 nsh-platform-tui = { version = "=0.10.0", default-features = false, features = ["run-app"], optional = true }
-nsh-ghostty = { git = "https://github.com/minifish-org/nsh-ghostty", rev = "a30f5ef0cf1672b52a3c453c31fb4599729d7d4c" }
+nsh-ghostty = { git = "https://github.com/minifish-org/nsh-ghostty", rev = "abefe553f2a4cd749d1f6fd1b678fcbf7803f6c7" }
 ratatui-core = { version = "0.1.2", optional = true }
 ratatui-crossterm = { version = "0.1.2", optional = true }
 serde = { version = "1", features = ["derive"] }
@@ -29,6 +29,11 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 
 [dev-dependencies]
 nsh-updater = "=0.10.0"
+
+# Ghostty decodes inline frames on the UI thread. Keep large PNGs from
+# delaying keyboard and sidebar events in development builds.
+[profile.dev.package.png]
+opt-level = 2
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 tokio = { version = "1", features = ["process"] }
